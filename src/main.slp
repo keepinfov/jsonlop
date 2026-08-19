@@ -1,0 +1,441 @@
+; CLI and tests for jsonlop.
+
+(take std:io println println-i64 println-bool)
+(take std:fs read exists)
+(take std:process args args-len arg)
+(take std:prelude Result Ok Err Option)
+(take std:string equals concat from-i64)
+
+(take lib
+  JsonValue
+  JsonMember
+  ParseError
+  json-null
+  json-bool
+  json-int
+  json-float
+  json-str
+  json-arr
+  json-obj
+  json-member
+  is-null
+  is-bool
+  is-int
+  is-float
+  is-number
+  is-str
+  is-arr
+  is-obj
+  as-bool
+  as-int
+  as-float
+  as-str
+  get-field
+  get-index
+  arr-len
+  obj-len
+  json-equals
+  parse
+  parse-with-error
+  stringify
+  stringify-pretty
+  obj-empty
+  obj-add
+  arr-empty
+  arr-add)
+
+(fn print-help () -> unit
+  (let line1 "jsonlop - Fast JSON parser and serializer in Slopium")
+  (let line2 "")
+  (let line3 "Usage:")
+  (let line4 "  jsonlop --help                  Show this help message")
+  (let line5 "  jsonlop --minify <json-string>  Minify JSON input")
+  (let line6 "  jsonlop --pretty <json-string>  Pretty-print JSON input")
+  (let line7 "  jsonlop --file <path>           Parse and pretty-print JSON file")
+  (let line8 "  jsonlop --bench                 Run performance demonstration")
+  (println (& line1))
+  (println (& line2))
+  (println (& line3))
+  (println (& line4))
+  (println (& line5))
+  (println (& line6))
+  (println (& line7))
+  (println (& line8)))
+
+(fn run-benchmark () -> unit
+  (let title "Running JSON parsing & serialization benchmark...")
+  (println (& title))
+  (let payload
+    "{\"name\":\"Slopium\",\"version\":\"0.1.0\",\"optimized\":true,\"count\":1000,\"scores\":[10,20,30,40,50],\"meta\":{\"author\":\"Dev\",\"tags\":[\"fast\",\"native\",\"aot\"]}}")
+  (let mut count 0)
+  (while (< count 500)
+    (match (parse (& payload))
+      ((Result:Ok val)
+        (do
+          (let out (stringify (& val)))
+          ()))
+      ((Result:Err err)
+        (do
+          (let err-msg "Benchmark parse error!")
+          (println (& err-msg))
+          (break))))
+    (set count (+ count 1)))
+  (let done "Benchmark completed: 500 parse + stringify iterations successfully.")
+  (println (& done)))
+
+(fn main () -> i32
+  (let argc (args-len))
+  (if (<= argc 0)
+    (do
+      (let sample
+        "{\"project\":\"jsonlop\",\"status\":\"active\",\"code\":200,\"valid\":true,\"items\":[1,2,3],\"pi\":3.14159}")
+      (let intro "No arguments provided. Running default demonstration on sample:")
+      (let empty-line "")
+      (println (& intro))
+      (println (& sample))
+      (println (& empty-line))
+      (match (parse (& sample))
+        ((Result:Ok val)
+          (do
+            (let min-hdr "Parsed successfully. Minified output:")
+            (println (& min-hdr))
+            (let min-out (stringify (& val)))
+            (println (& min-out))
+            (println (& empty-line))
+            (let pretty-hdr "Pretty-printed output:")
+            (println (& pretty-hdr))
+            (let pretty-out (stringify-pretty (& val) 2))
+            (println (& pretty-out))
+            0))
+        ((Result:Err err)
+          (match err
+            ((ParseError :message msg :offset _ :line _ :column _)
+              (do
+                (println (& msg))
+                1))))))
+    (do
+      (let mode (match (arg 0) ((Option:Some m) m) ((Option:None) "")))
+      (let flag-help "--help")
+      (let flag-h "-h")
+      (let flag-bench "--bench")
+      (let flag-minify "--minify")
+      (let flag-pretty "--pretty")
+      (let flag-file "--file")
+      (if (or (equals (& mode) (& flag-help)) (equals (& mode) (& flag-h)))
+        (do
+          (print-help)
+          0)
+        (if (equals (& mode) (& flag-bench))
+          (do
+            (run-benchmark)
+            0)
+          (if (equals (& mode) (& flag-minify))
+            (if (< argc 2)
+              (do
+                (let err-req "Error: --minify requires a JSON string argument")
+                (println (& err-req))
+                1)
+              (match (arg 1)
+                ((Option:Some input)
+                  (match (parse (& input))
+                    ((Result:Ok val)
+                      (do
+                        (let out (stringify (& val)))
+                        (println (& out))
+                        0))
+                    ((Result:Err err)
+                      (match err
+                        ((ParseError :message msg :offset _ :line _ :column _)
+                          (do
+                            (let prefix "Parse error: ")
+                            (let full-err (concat (& prefix) (& msg)))
+                            (println (& full-err))
+                            1))))))
+                ((Option:None) 1)))
+            (if (equals (& mode) (& flag-pretty))
+              (if (< argc 2)
+                (do
+                  (let err-req "Error: --pretty requires a JSON string argument")
+                  (println (& err-req))
+                  1)
+                (match (arg 1)
+                  ((Option:Some input)
+                    (match (parse (& input))
+                      ((Result:Ok val)
+                        (do
+                          (let out (stringify-pretty (& val) 2))
+                          (println (& out))
+                          0))
+                      ((Result:Err err)
+                        (match err
+                          ((ParseError :message msg :offset _ :line _ :column _)
+                            (do
+                              (let prefix "Parse error: ")
+                              (let full-err (concat (& prefix) (& msg)))
+                              (println (& full-err))
+                              1))))))
+                  ((Option:None) 1)))
+              (if (equals (& mode) (& flag-file))
+                (if (< argc 2)
+                  (do
+                    (let err-req "Error: --file requires a file path argument")
+                    (println (& err-req))
+                    1)
+                  (match (arg 1)
+                    ((Option:Some file-path)
+                      (match (read (& file-path))
+                        ((Result:Ok content)
+                          (match (parse (& content))
+                            ((Result:Ok val)
+                              (do
+                                (let out (stringify-pretty (& val) 2))
+                                (println (& out))
+                                0))
+                            ((Result:Err err)
+                              (match err
+                                ((ParseError :message msg :offset _ :line l :column c)
+                                  (do
+                                    (let p1 "JSON syntax error at line ")
+                                    (let p2 (from-i64 l))
+                                    (let p3 ", col ")
+                                    (let p4 (from-i64 c))
+                                    (let p5 ": ")
+                                    (let s1 (concat (& p1) (& p2)))
+                                    (let s2 (concat (& p3) (& p4)))
+                                    (let s3 (concat (& p5) (& msg)))
+                                    (let s12 (concat (& s1) (& s2)))
+                                    (let full (concat (& s12) (& s3)))
+                                    (println (& full))
+                                    1))))))
+                        ((Result:Err _)
+                          (do
+                            (let fail-msg "Failed to read file: ")
+                            (let full (concat (& fail-msg) (& file-path)))
+                            (println (& full))
+                            1))))
+                    ((Option:None) 1)))
+                (do
+                  (let unk "Unknown argument. Use --help for usage instructions.")
+                  (println (& unk))
+                  1)))))))))
+
+; =========================================================================
+; TEST SUITE
+; =========================================================================
+
+(test "parse null"
+  (let input "null")
+  (match (parse (& input))
+    ((Result:Ok val) (is-null (& val)))
+    ((Result:Err _) false)))
+
+(test "parse boolean true and false"
+  (let s-true "true")
+  (let s-false "false")
+  (match (parse (& s-true))
+    ((Result:Ok vt)
+      (match (parse (& s-false))
+        ((Result:Ok vf)
+          (do
+            (let bt (match (as-bool (& vt)) ((Option:Some b) b) ((Option:None) false)))
+            (let bf (match (as-bool (& vf)) ((Option:Some b) b) ((Option:None) true)))
+            (and bt (not bf))))
+        ((Result:Err _) false)))
+    ((Result:Err _) false)))
+
+(test "parse positive and negative integers"
+  (let s1 "42")
+  (let s2 "-12345")
+  (match (parse (& s1))
+    ((Result:Ok v1)
+      (match (parse (& s2))
+        ((Result:Ok v2)
+          (do
+            (let n1 (match (as-int (& v1)) ((Option:Some n) n) ((Option:None) 0)))
+            (let n2 (match (as-int (& v2)) ((Option:Some n) n) ((Option:None) 0)))
+            (and (= n1 42) (= n2 -12345))))
+        ((Result:Err _) false)))
+    ((Result:Err _) false)))
+
+(test "parse floating point numbers"
+  (let s "3.14159")
+  (match (parse (& s))
+    ((Result:Ok v)
+      (match (as-float (& v))
+        ((Option:Some f) (> f 3.14))
+        ((Option:None) false)))
+    ((Result:Err _) false)))
+
+(test "parse exponent numbers"
+  (let s "1.5e3")
+  (match (parse (& s))
+    ((Result:Ok v)
+      (match (as-float (& v))
+        ((Option:Some f) (> f 1499.0))
+        ((Option:None) false)))
+    ((Result:Err _) false)))
+
+(test "parse simple string"
+  (let s "\"hello world\"")
+  (let expected "hello world")
+  (match (parse (& s))
+    ((Result:Ok v)
+      (match (as-str (& v))
+        ((Option:Some str-val) (equals (& str-val) (& expected)))
+        ((Option:None) false)))
+    ((Result:Err _) false)))
+
+(test "parse escaped string"
+  (let s "\"line1\\nline2\\ttab\\\"quote\\\\slash\\/\"")
+  (let expected "line1\nline2\ttab\"quote\\slash/")
+  (match (parse (& s))
+    ((Result:Ok v)
+      (match (as-str (& v))
+        ((Option:Some str-val) (equals (& str-val) (& expected)))
+        ((Option:None) false)))
+    ((Result:Err _) false)))
+
+(test "parse unicode escape sequence"
+  (let s "\"\\u0041\\u0042\\u0043\"")
+  (let expected "ABC")
+  (match (parse (& s))
+    ((Result:Ok v)
+      (match (as-str (& v))
+        ((Option:Some str-val) (equals (& str-val) (& expected)))
+        ((Option:None) false)))
+    ((Result:Err _) false)))
+
+(test "parse empty array and object"
+  (let sa "[]")
+  (let so "{}")
+  (match (parse (& sa))
+    ((Result:Ok va)
+      (match (parse (& so))
+        ((Result:Ok vo)
+          (and (= (arr-len (& va)) 0) (= (obj-len (& vo)) 0)))
+        ((Result:Err _) false)))
+    ((Result:Err _) false)))
+
+(test "parse nested array"
+  (let s "[1, [2, 3], [4, [5]]]")
+  (match (parse (& s))
+    ((Result:Ok v)
+      (and (is-arr (& v))
+        (= (arr-len (& v)) 3)))
+    ((Result:Err _) false)))
+
+(test "parse object and access fields"
+  (let s "{\"name\":\"Alice\",\"age\":30,\"active\":true}")
+  (let f-name "name")
+  (let f-age "age")
+  (let f-active "active")
+  (let exp-name "Alice")
+  (match (parse (& s))
+    ((Result:Ok v)
+      (do
+        (let name (get-field (& v) (& f-name)))
+        (let age (get-field (& v) (& f-age)))
+        (let active (get-field (& v) (& f-active)))
+        (let name-ok (match name
+            ((Option:Some nv) (match (as-str (& nv))
+                ((Option:Some s-val) (equals (& s-val) (& exp-name)))
+                ((Option:None) false)))
+            ((Option:None) false)))
+        (let age-ok (match age
+            ((Option:Some av) (match (as-int (& av))
+                ((Option:Some n) (= n 30))
+                ((Option:None) false)))
+            ((Option:None) false)))
+        (let active-ok (match active
+            ((Option:Some acv) (match (as-bool (& acv))
+                ((Option:Some b) b)
+                ((Option:None) false)))
+            ((Option:None) false)))
+        (and name-ok (and age-ok active-ok))))
+    ((Result:Err _) false)))
+
+(test "stringify and parse round trip"
+  (let tree (obj-add (obj-add (obj-empty) "num" (json-int 123)) "str" (json-str "test")))
+  (let encoded (stringify (& tree)))
+  (match (parse (& encoded))
+    ((Result:Ok parsed) (json-equals (& tree) (& parsed)))
+    ((Result:Err _) false)))
+
+(test "pretty print formatting"
+  (let tree (obj-add (obj-empty) "k" (json-arr (list (json-int 1) (json-int 2)))))
+  (let pretty (stringify-pretty (& tree) 2))
+  (match (parse (& pretty))
+    ((Result:Ok parsed) (json-equals (& tree) (& parsed)))
+    ((Result:Err _) false)))
+
+(test "reject invalid json syntax"
+  (let s1 "{ bad json }")
+  (let s2 "{\"unclosed\":\"string")
+  (let s3 "[1, 2, ]")
+  (let s4 "{\"key\": 1,}")
+  (let s5 "123 extra")
+  (let r1 (parse (& s1)))
+  (let r2 (parse (& s2)))
+  (let r3 (parse (& s3)))
+  (let r4 (parse (& s4)))
+  (let r5 (parse (& s5)))
+  (and (match r1 ((Result:Ok _) false) ((Result:Err _) true))
+    (and (match r2 ((Result:Ok _) false) ((Result:Err _) true))
+      (and (match r3 ((Result:Ok _) false) ((Result:Err _) true))
+        (and (match r4 ((Result:Ok _) false) ((Result:Err _) true))
+          (match r5 ((Result:Ok _) false) ((Result:Err _) true)))))))
+
+(test "parse empty string"
+  (let s "\"\"")
+  (let expected "")
+  (match (parse (& s))
+    ((Result:Ok v)
+      (match (as-str (& v))
+        ((Option:Some str-val) (equals (& str-val) (& expected)))
+        ((Option:None) false)))
+    ((Result:Err _) false)))
+
+(test "parse negative exponent float"
+  (let s "2.5e-3")
+  (match (parse (& s))
+    ((Result:Ok v)
+      (match (as-float (& v))
+        ((Option:Some f) (and (> f 0.0024) (< f 0.0026)))
+        ((Option:None) false)))
+    ((Result:Err _) false)))
+
+(test "parse capital E exponent"
+  (let s "-4.2E+2")
+  (match (parse (& s))
+    ((Result:Ok v)
+      (match (as-float (& v))
+        ((Option:Some f) (and (< f -419.0) (> f -421.0)))
+        ((Option:None) false)))
+    ((Result:Err _) false)))
+
+(test "parse unicode emoji surrogate pair"
+  (let s "\"\\uD83D\\uDE00\"")
+  (match (parse (& s))
+    ((Result:Ok v)
+      (match (as-str (& v))
+        ((Option:Some str-val) (> (len (& str-val)) 0))
+        ((Option:None) false)))
+    ((Result:Err _) false)))
+
+(test "array index access"
+  (let s "[\"first\", \"second\", \"third\"]")
+  (let exp "second")
+  (match (parse (& s))
+    ((Result:Ok v)
+      (match (get-index (& v) 1)
+        ((Option:Some elem)
+          (match (as-str (& elem))
+            ((Option:Some sv) (equals (& sv) (& exp)))
+            ((Option:None) false)))
+        ((Option:None) false)))
+    ((Result:Err _) false)))
+
+(test "builder functions"
+  (let arr (arr-add (arr-add (arr-empty) (json-int 10)) (json-int 20)))
+  (let obj (obj-add (obj-empty) "items" arr))
+  (= (obj-len (& obj)) 1))

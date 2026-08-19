@@ -1,0 +1,26 @@
+# Written by slopium. Do not edit by hand.
+version = 2
+
+[[package]]
+name = "core"
+version = "0.8.5"
+source = "toolchain"
+checksum = "69f4dcad4d751810ae066e8516ff910d5240735b4ba81729d58f40f2a9ef8839"
+dependencies = []
+
+[[package]]
+name = "jsonlop"
+version = "0.1.0"
+source = "path+."
+dependencies = [
+    "std",
+]
+
+[[package]]
+name = "std"
+version = "0.8.5"
+source = "toolchain"
+checksum = "3fc9f7d2b4a446a905d9efaa2dc0853f2195477766021255c785cb0d60c852e6"
+dependencies = [
+    "core",
+]

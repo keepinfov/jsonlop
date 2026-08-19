@@ -1,0 +1,260 @@
+; JSON data model and types for Slopium.
+
+(take std:prelude Option)
+(take std:string equals)
+
+(export
+  JsonValue
+  JsonMember
+  ParseError
+  json-null
+  json-bool
+  json-int
+  json-float
+  json-str
+  json-arr
+  json-obj
+  json-member
+  is-null
+  is-bool
+  is-int
+  is-float
+  is-number
+  is-str
+  is-arr
+  is-obj
+  as-bool
+  as-int
+  as-float
+  as-str
+  get-field
+  get-index
+  arr-len
+  obj-len
+  json-equals)
+
+(struct JsonMember
+  ((key String)
+    (value JsonValue)))
+
+(enum JsonValue
+  Null
+  (Bool ((value bool)))
+  (Int ((value i64)))
+  (Float ((value f64)))
+  (Str ((value String)))
+  (Arr ((items (List JsonValue))))
+  (Obj ((members (List JsonMember)))))
+
+(struct ParseError
+  ((message String)
+    (offset i64)
+    (line i64)
+    (column i64)))
+
+; --- Constructors ---
+
+(fn json-null () -> JsonValue
+  (JsonValue:Null))
+
+(fn json-bool ((b bool)) -> JsonValue
+  (JsonValue:Bool b))
+
+(fn json-int ((n i64)) -> JsonValue
+  (JsonValue:Int n))
+
+(fn json-float ((f f64)) -> JsonValue
+  (JsonValue:Float f))
+
+(fn json-str ((s String)) -> JsonValue
+  (JsonValue:Str s))
+
+(fn json-arr ((items (List JsonValue))) -> JsonValue
+  (JsonValue:Arr items))
+
+(fn json-obj ((members (List JsonMember))) -> JsonValue
+  (JsonValue:Obj members))
+
+(fn json-member ((key String) (val JsonValue)) -> JsonMember
+  (JsonMember :key key :value val))
+
+; --- Type Predicates ---
+
+(fn is-null ((v (& JsonValue))) -> bool
+  (match v
+    ((JsonValue:Null) true)
+    (_ false)))
+
+(fn is-bool ((v (& JsonValue))) -> bool
+  (match v
+    ((JsonValue:Bool _) true)
+    (_ false)))
+
+(fn is-int ((v (& JsonValue))) -> bool
+  (match v
+    ((JsonValue:Int _) true)
+    (_ false)))
+
+(fn is-float ((v (& JsonValue))) -> bool
+  (match v
+    ((JsonValue:Float _) true)
+    (_ false)))
+
+(fn is-number ((v (& JsonValue))) -> bool
+  (match v
+    ((JsonValue:Int _) true)
+    ((JsonValue:Float _) true)
+    (_ false)))
+
+(fn is-str ((v (& JsonValue))) -> bool
+  (match v
+    ((JsonValue:Str _) true)
+    (_ false)))
+
+(fn is-arr ((v (& JsonValue))) -> bool
+  (match v
+    ((JsonValue:Arr _) true)
+    (_ false)))
+
+(fn is-obj ((v (& JsonValue))) -> bool
+  (match v
+    ((JsonValue:Obj _) true)
+    (_ false)))
+
+; --- Accessors ---
+
+(fn as-bool ((v (& JsonValue))) -> (Option bool)
+  (match v
+    ((JsonValue:Bool b) (Option:Some (clone b)))
+    (_ (Option:None))))
+
+(fn as-int ((v (& JsonValue))) -> (Option i64)
+  (match v
+    ((JsonValue:Int n) (Option:Some (clone n)))
+    (_ (Option:None))))
+
+(fn as-float ((v (& JsonValue))) -> (Option f64)
+  (match v
+    ((JsonValue:Float f) (Option:Some (clone f)))
+    (_ (Option:None))))
+
+(fn as-str ((v (& JsonValue))) -> (Option String)
+  (match v
+    ((JsonValue:Str s) (Option:Some (clone s)))
+    (_ (Option:None))))
+
+(fn empty-json-option () -> (Option JsonValue)
+  (Option:None))
+
+(fn get-field ((v (& JsonValue)) (field-name (& String))) -> (Option JsonValue)
+  (match v
+    ((JsonValue:Obj members)
+      (do
+        (let size (len members))
+        (let mut index 0)
+        (let mut found (empty-json-option))
+        (while (< index size)
+          (let member (get-ref members index))
+          (match member
+            ((JsonMember :key k :value val)
+              (if (equals k field-name)
+                (do
+                  (set found (Option:Some (clone val)))
+                  (break))
+                ())))
+          (set index (+ index 1)))
+        found))
+    (_ (Option:None))))
+
+(fn get-index ((v (& JsonValue)) (idx i64)) -> (Option JsonValue)
+  (match v
+    ((JsonValue:Arr items)
+      (if (and (>= idx 0) (< idx (len items)))
+        (Option:Some (clone (get-ref items idx)))
+        (Option:None)))
+    (_ (Option:None))))
+
+(fn arr-len ((v (& JsonValue))) -> i64
+  (match v
+    ((JsonValue:Arr items) (len items))
+    (_ 0)))
+
+(fn obj-len ((v (& JsonValue))) -> i64
+  (match v
+    ((JsonValue:Obj members) (len members))
+    (_ 0)))
+
+; --- Structural Equality ---
+
+(fn json-equals ((left (& JsonValue)) (right (& JsonValue))) -> bool
+  (match left
+    ((JsonValue:Null)
+      (match right
+        ((JsonValue:Null) true)
+        (_ false)))
+    ((JsonValue:Bool lb)
+      (match right
+        ((JsonValue:Bool rb) (= (clone lb) (clone rb)))
+        (_ false)))
+    ((JsonValue:Int li)
+      (match right
+        ((JsonValue:Int ri) (= (clone li) (clone ri)))
+        (_ false)))
+    ((JsonValue:Float lf)
+      (match right
+        ((JsonValue:Float rf) (= (clone lf) (clone rf)))
+        (_ false)))
+    ((JsonValue:Str ls)
+      (match right
+        ((JsonValue:Str rs) (equals ls rs))
+        (_ false)))
+    ((JsonValue:Arr la)
+      (match right
+        ((JsonValue:Arr ra)
+          (do
+            (let size (len la))
+            (if (!= size (len ra))
+              false
+              (do
+                (let mut index 0)
+                (let mut same true)
+                (while (< index size)
+                  (let li-item (get-ref la index))
+                  (let ri-item (get-ref ra index))
+                  (if (not (json-equals li-item ri-item))
+                    (do
+                      (set same false)
+                      (break))
+                    ())
+                  (set index (+ index 1)))
+                same))))
+        (_ false)))
+    ((JsonValue:Obj lo)
+      (match right
+        ((JsonValue:Obj ro)
+          (do
+            (let size (len lo))
+            (if (!= size (len ro))
+              false
+              (do
+                (let mut index 0)
+                (let mut same true)
+                (while (< index size)
+                  (let lm (get-ref lo index))
+                  (match lm
+                    ((JsonMember :key lk :value lv)
+                      (match (get-field right lk)
+                        ((Option:Some rv)
+                          (if (not (json-equals lv (& rv)))
+                            (do
+                              (set same false)
+                              (break))
+                            ()))
+                        ((Option:None)
+                          (do
+                            (set same false)
+                            (break))))))
+                  (if (not same) (break) ())
+                  (set index (+ index 1)))
+                same))))
+        (_ false)))))

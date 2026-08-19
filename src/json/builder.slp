@@ -1,0 +1,33 @@
+; Fluent builders and constructors for JSON structures in Slopium.
+
+(take json:types JsonValue JsonMember json-obj json-arr json-member)
+
+(export
+  obj-empty
+  obj-add
+  arr-empty
+  arr-add)
+
+(fn obj-empty () -> JsonValue
+  (json-obj (list)))
+
+(fn obj-add ((obj JsonValue) (key String) (val JsonValue)) -> JsonValue
+  (match obj
+    ((JsonValue:Obj members)
+      (do
+        (let mut updated members)
+        (push (&mut updated) (json-member key val))
+        (JsonValue:Obj updated)))
+    (_ (obj-empty))))
+
+(fn arr-empty () -> JsonValue
+  (json-arr (list)))
+
+(fn arr-add ((arr JsonValue) (val JsonValue)) -> JsonValue
+  (match arr
+    ((JsonValue:Arr items)
+      (do
+        (let mut updated items)
+        (push (&mut updated) val)
+        (JsonValue:Arr updated)))
+    (_ (arr-empty))))

@@ -1,0 +1,270 @@
+; JSON serializer and pretty-printer for Slopium.
+
+(take std:string byte-at substring concat from-i64 from-bytes)
+(take std:float from-f64)
+(take json:types JsonValue JsonMember)
+
+(export
+  stringify
+  stringify-pretty
+  escape-string)
+
+; --- String escaping ---
+
+(fn hex-char ((val i64)) -> String
+  (let table "0123456789abcdef")
+  (substring (& table) val (+ val 1)))
+
+(fn escape-string ((text (& String))) -> String
+  (let size (len text))
+  (let mut out "\"")
+  (let mut index 0)
+  (let mut segment-start 0)
+
+  (while (< index size)
+    (let b (byte-at text index))
+    (if (= b 34) ; '"'
+      (do
+        (if (> index segment-start)
+          (do
+            (let sub (substring text segment-start index))
+            (set out (concat (& out) (& sub))))
+          ())
+        (let esc "\\\"")
+        (set out (concat (& out) (& esc)))
+        (set segment-start (+ index 1)))
+      (if (= b 92) ; '\'
+        (do
+          (if (> index segment-start)
+            (do
+              (let sub (substring text segment-start index))
+              (set out (concat (& out) (& sub))))
+            ())
+          (let esc "\\\\")
+          (set out (concat (& out) (& esc)))
+          (set segment-start (+ index 1)))
+        (if (= b 10) ; '\n'
+          (do
+            (if (> index segment-start)
+              (do
+                (let sub (substring text segment-start index))
+                (set out (concat (& out) (& sub))))
+              ())
+            (let esc "\\n")
+            (set out (concat (& out) (& esc)))
+            (set segment-start (+ index 1)))
+          (if (= b 13) ; '\r'
+            (do
+              (if (> index segment-start)
+                (do
+                  (let sub (substring text segment-start index))
+                  (set out (concat (& out) (& sub))))
+                ())
+              (let esc "\\r")
+              (set out (concat (& out) (& esc)))
+              (set segment-start (+ index 1)))
+            (if (= b 9) ; '\t'
+              (do
+                (if (> index segment-start)
+                  (do
+                    (let sub (substring text segment-start index))
+                    (set out (concat (& out) (& sub))))
+                  ())
+                (let esc "\\t")
+                (set out (concat (& out) (& esc)))
+                (set segment-start (+ index 1)))
+              (if (= b 8) ; '\b'
+                (do
+                  (if (> index segment-start)
+                    (do
+                      (let sub (substring text segment-start index))
+                      (set out (concat (& out) (& sub))))
+                    ())
+                  (let esc "\\b")
+                  (set out (concat (& out) (& esc)))
+                  (set segment-start (+ index 1)))
+                (if (= b 12) ; '\f'
+                  (do
+                    (if (> index segment-start)
+                      (do
+                        (let sub (substring text segment-start index))
+                        (set out (concat (& out) (& sub))))
+                      ())
+                    (let esc "\\f")
+                    (set out (concat (& out) (& esc)))
+                    (set segment-start (+ index 1)))
+                  (if (< b 32)
+                    ; Unicode hex escape \u00XX
+                    (do
+                      (if (> index segment-start)
+                        (do
+                          (let sub (substring text segment-start index))
+                          (set out (concat (& out) (& sub))))
+                        ())
+                      (let u-prefix "\\u00")
+                      (let h1 (hex-char (shr b 4)))
+                      (let h2 (hex-char (bit-and b 15)))
+                      (let hex-pair (concat (& h1) (& h2)))
+                      (let u-esc (concat (& u-prefix) (& hex-pair)))
+                      (set out (concat (& out) (& u-esc)))
+                      (set segment-start (+ index 1)))
+                    ()))))))))
+    (set index (+ index 1)))
+
+  (if (> size segment-start)
+    (do
+      (let sub (substring text segment-start size))
+      (set out (concat (& out) (& sub))))
+    ())
+  (let closing "\"")
+  (concat (& out) (& closing)))
+
+; --- Compact stringify ---
+
+(fn stringify ((val (& JsonValue))) -> String
+  (match val
+    ((JsonValue:Null) "null")
+    ((JsonValue:Bool b)
+      (if (clone b) "true" "false"))
+    ((JsonValue:Int n)
+      (from-i64 (clone n)))
+    ((JsonValue:Float f)
+      (from-f64 (clone f)))
+    ((JsonValue:Str s)
+      (escape-string s))
+    ((JsonValue:Arr items)
+      (do
+        (let size (len items))
+        (if (= size 0)
+          "[]"
+          (do
+            (let mut out "[")
+            (let mut index 0)
+            (while (< index size)
+              (if (> index 0)
+                (do
+                  (let comma ",")
+                  (set out (concat (& out) (& comma))))
+                ())
+              (let item-str (stringify (get-ref items index)))
+              (set out (concat (& out) (& item-str)))
+              (set index (+ index 1)))
+            (let closing "]")
+            (concat (& out) (& closing))))))
+    ((JsonValue:Obj members)
+      (do
+        (let size (len members))
+        (if (= size 0)
+          "{}"
+          (do
+            (let mut out "{")
+            (let mut index 0)
+            (while (< index size)
+              (if (> index 0)
+                (do
+                  (let comma ",")
+                  (set out (concat (& out) (& comma))))
+                ())
+              (let member (get-ref members index))
+              (match member
+                ((JsonMember :key k :value v)
+                  (do
+                    (let key-str (escape-string k))
+                    (let colon ":")
+                    (let val-str (stringify v))
+                    (let colon-val (concat (& colon) (& val-str)))
+                    (let pair (concat (& key-str) (& colon-val)))
+                    (set out (concat (& out) (& pair))))))
+              (set index (+ index 1)))
+            (let closing "}")
+            (concat (& out) (& closing))))))))
+
+; --- Pretty-printed stringify ---
+
+(fn make-spaces ((count i64)) -> String
+  (let mut out "")
+  (let mut index 0)
+  (let sp " ")
+  (while (< index count)
+    (set out (concat (& out) (& sp)))
+    (set index (+ index 1)))
+  out)
+
+(fn stringify-pretty-level ((val (& JsonValue)) (indent-size i64) (depth i64)) -> String
+  (match val
+    ((JsonValue:Null) "null")
+    ((JsonValue:Bool b)
+      (if (clone b) "true" "false"))
+    ((JsonValue:Int n)
+      (from-i64 (clone n)))
+    ((JsonValue:Float f)
+      (from-f64 (clone f)))
+    ((JsonValue:Str s)
+      (escape-string s))
+    ((JsonValue:Arr items)
+      (do
+        (let size (len items))
+        (if (= size 0)
+          "[]"
+          (do
+            (let inner-depth (+ depth 1))
+            (let inner-indent (make-spaces (* inner-depth indent-size)))
+            (let outer-indent (make-spaces (* depth indent-size)))
+            (let nl "\n")
+            (let open-bracket "[")
+            (let mut out (concat (& open-bracket) (& nl)))
+            (let mut index 0)
+            (while (< index size)
+              (if (> index 0)
+                (do
+                  (let comma ",\n")
+                  (set out (concat (& out) (& comma))))
+                ())
+              (set out (concat (& out) (& inner-indent)))
+              (let item-str (stringify-pretty-level (get-ref items index) indent-size
+                  inner-depth))
+              (set out (concat (& out) (& item-str)))
+              (set index (+ index 1)))
+            (let close-bracket "]")
+            (let end-bracket (concat (& outer-indent) (& close-bracket)))
+            (let end-nl (concat (& nl) (& end-bracket)))
+            (concat (& out) (& end-nl))))))
+    ((JsonValue:Obj members)
+      (do
+        (let size (len members))
+        (if (= size 0)
+          "{}"
+          (do
+            (let inner-depth (+ depth 1))
+            (let inner-indent (make-spaces (* inner-depth indent-size)))
+            (let outer-indent (make-spaces (* depth indent-size)))
+            (let nl "\n")
+            (let open-brace "{")
+            (let mut out (concat (& open-brace) (& nl)))
+            (let mut index 0)
+            (while (< index size)
+              (if (> index 0)
+                (do
+                  (let comma ",\n")
+                  (set out (concat (& out) (& comma))))
+                ())
+              (set out (concat (& out) (& inner-indent)))
+              (let member (get-ref members index))
+              (match member
+                ((JsonMember :key k :value v)
+                  (do
+                    (let key-str (escape-string k))
+                    (let colon ": ")
+                    (let val-str (stringify-pretty-level v indent-size inner-depth))
+                    (let colon-val (concat (& colon) (& val-str)))
+                    (let pair (concat (& key-str) (& colon-val)))
+                    (set out (concat (& out) (& pair))))))
+              (set index (+ index 1)))
+            (let close-brace "}")
+            (let end-brace (concat (& outer-indent) (& close-brace)))
+            (let end-nl (concat (& nl) (& end-brace)))
+            (concat (& out) (& end-nl))))))))
+
+(fn stringify-pretty ((val (& JsonValue)) (indent-size i64)) -> String
+  (let effective-indent (if (< indent-size 1) 2 indent-size))
+  (stringify-pretty-level val effective-indent 0))
