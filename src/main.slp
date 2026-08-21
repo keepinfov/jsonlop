@@ -1,10 +1,11 @@
-; CLI and tests for jsonlop.
+;; CLI and test suite for jsonlop.
 
-(take std:io println println-i64 println-bool)
-(take std:fs read exists)
-(take std:process args args-len arg)
+(take std:io println)
+(take std:fs read)
+(take std:process args-len arg)
 (take std:prelude Result Ok Err Option)
 (take std:string equals concat from-i64)
+(take std:test equal-text equal-i64)
 
 (take lib
   JsonValue
@@ -44,180 +45,161 @@
   arr-empty
   arr-add)
 
+;; clock(3) answers process CPU time; one tick is one microsecond.
+(extern "clock" (cpu-clock) -> i64)
+
+(const bench-iterations 2000)
+
 (fn print-help () -> unit
-  (let line1 "jsonlop - Fast JSON parser and serializer in Slopium")
-  (let line2 "")
-  (let line3 "Usage:")
-  (let line4 "  jsonlop --help                  Show this help message")
-  (let line5 "  jsonlop --minify <json-string>  Minify JSON input")
-  (let line6 "  jsonlop --pretty <json-string>  Pretty-print JSON input")
-  (let line7 "  jsonlop --file <path>           Parse and pretty-print JSON file")
-  (let line8 "  jsonlop --bench                 Run performance demonstration")
-  (println (& line1))
-  (println (& line2))
-  (println (& line3))
-  (println (& line4))
-  (println (& line5))
-  (println (& line6))
-  (println (& line7))
-  (println (& line8)))
+  (println (& "jsonlop - Fast JSON parser and serializer in Slopium"))
+  (println (& ""))
+  (println (& "Usage:"))
+  (println (& "  jsonlop --help                  Show this help message"))
+  (println (& "  jsonlop --minify <json-string>  Minify JSON input"))
+  (println (& "  jsonlop --pretty <json-string>  Pretty-print JSON input"))
+  (println (& "  jsonlop --file <path>           Parse and pretty-print JSON file"))
+  (println (& "  jsonlop --bench                 Run performance benchmark")))
+
+(fn print-parse-error ((err (& ParseError))) -> unit
+  (match err
+    ((ParseError :message msg :offset _ :line _ :column _)
+      (println (& (concat (& "Parse error: ") msg))))))
 
 (fn run-benchmark () -> unit
-  (let title "Running JSON parsing & serialization benchmark...")
-  (println (& title))
+  (println (& "Running JSON parsing & serialization benchmark..."))
   (let payload
-    "{\"name\":\"Slopium\",\"version\":\"0.1.0\",\"optimized\":true,\"count\":1000,\"scores\":[10,20,30,40,50],\"meta\":{\"author\":\"Dev\",\"tags\":[\"fast\",\"native\",\"aot\"]}}")
+    "{\"name\":\"Slopium\",\"version\":\"0.2.0\",\"optimized\":true,\"count\":1000,\"scores\":[10,20,30,40,50],\"meta\":{\"author\":\"Dev\",\"tags\":[\"fast\",\"native\",\"aot\"]}}")
+  (let start (cpu-clock))
   (let mut count 0)
-  (while (< count 500)
+  (while (< count bench-iterations)
     (match (parse (& payload))
-      ((Result:Ok val)
+      ((Result:Ok val) (do (stringify (& val)) ()))
+      ((Result:Err _)
         (do
-          (let out (stringify (& val)))
-          ()))
-      ((Result:Err err)
-        (do
-          (let err-msg "Benchmark parse error!")
-          (println (& err-msg))
-          (break))))
+          (println (& "Benchmark parse error!"))
+          (set count bench-iterations)
+          ())))
     (set count (+ count 1)))
-  (let done "Benchmark completed: 500 parse + stringify iterations successfully.")
-  (println (& done)))
+  (let micros (- (cpu-clock) start))
+  (let iters-txt (from-i64 bench-iterations))
+  (let ms-txt (from-i64 (/ micros 1000)))
+  (let per-txt (from-i64 (/ micros bench-iterations)))
+  (let head (concat (& "Benchmark completed: ") (& iters-txt)))
+  (let mid (concat (& head) (& " parse+stringify iterations in ")))
+  (let mid-ms (concat (& mid) (& ms-txt)))
+  (let tail (concat (& mid-ms) (& " ms (")))
+  (let tail-us (concat (& tail) (& per-txt)))
+  (println (& (concat (& tail-us) (& " us per iteration)")))))
+
+(fn run-demo () -> i32
+  (let sample
+    "{\"project\":\"jsonlop\",\"status\":\"active\",\"code\":200,\"valid\":true,\"items\":[1,2,3],\"pi\":3.14159}")
+  (println (& "No arguments provided. Running default demonstration on sample:"))
+  (println (& sample))
+  (println (& ""))
+  (match (parse (& sample))
+    ((Result:Ok val)
+      (do
+        (println (& "Parsed successfully. Minified output:"))
+        (println (& (stringify (& val))))
+        (println (& ""))
+        (println (& "Pretty-printed output:"))
+        (println (& (stringify-pretty (& val) 2)))
+        0))
+    ((Result:Err err)
+      (do
+        (print-parse-error (& err))
+        1))))
+
+(fn render-minified ((val (& JsonValue))) -> String
+  (stringify val))
+
+(fn render-pretty ((val (& JsonValue))) -> String
+  (stringify-pretty val 2))
+
+;; Read the argument at `index`, parse it, and print it through `render`.
+(fn run-render ((index i64) (render (Fn ((& JsonValue)) String)) (usage (& String))) -> i32
+  (if (< (args-len) 2)
+    (do
+      (println usage)
+      1)
+    (match (arg index)
+      ((Option:None) 1)
+      ((Option:Some input)
+        (match (parse (& input))
+          ((Result:Ok val)
+            (do
+              (println (& (render (& val))))
+              0))
+          ((Result:Err err)
+            (do
+              (print-parse-error (& err))
+              1)))))))
+
+(fn print-file-json ((content (& String))) -> i32
+  (match (parse content)
+    ((Result:Ok val)
+      (do
+        (println (& (stringify-pretty (& val) 2)))
+        0))
+    ((Result:Err err)
+      (match err
+        ((ParseError :message msg :offset _ :line l :column c)
+          (do
+            (let line-txt (from-i64 l))
+            (let col-txt (from-i64 c))
+            (let head (concat (& "JSON syntax error at line ") (& line-txt)))
+            (let mid (concat (& head) (& ", col ")))
+            (let tail (concat (& mid) (& col-txt)))
+            (println (& (concat (& (concat (& tail) (& ": "))) (& msg))))
+            1))))))
+
+(fn run-file ((index i64)) -> i32
+  (if (< (args-len) 2)
+    (do
+      (println (& "Error: --file requires a file path argument"))
+      1)
+    (match (arg index)
+      ((Option:None) 1)
+      ((Option:Some path)
+        (match (read (& path))
+          ((Result:Ok content) (print-file-json (& content)))
+          ((Result:Err _)
+            (do
+              (println (& (concat (& "Failed to read file: ") (& path))))
+              1)))))))
+
+(fn dispatch ((mode (& String))) -> i32
+  (let flag-help "--help")
+  (let flag-h "-h")
+  (let flag-bench "--bench")
+  (let flag-minify "--minify")
+  (let flag-pretty "--pretty")
+  (let flag-file "--file")
+  (if (or (equals mode (& flag-help)) (equals mode (& flag-h)))
+    (do
+      (print-help)
+      0)
+    (if (equals mode (& flag-bench))
+      (do
+        (run-benchmark)
+        0)
+      (if (equals mode (& flag-minify))
+        (run-render 1 render-minified (& "Error: --minify requires a JSON string argument"))
+        (if (equals mode (& flag-pretty))
+          (run-render 1 render-pretty (& "Error: --pretty requires a JSON string argument"))
+          (if (equals mode (& flag-file))
+            (run-file 1)
+            (do
+              (println (& "Unknown argument. Use --help for usage instructions."))
+              1)))))))
 
 (fn main () -> i32
-  (let argc (args-len))
-  (if (<= argc 0)
-    (do
-      (let sample
-        "{\"project\":\"jsonlop\",\"status\":\"active\",\"code\":200,\"valid\":true,\"items\":[1,2,3],\"pi\":3.14159}")
-      (let intro "No arguments provided. Running default demonstration on sample:")
-      (let empty-line "")
-      (println (& intro))
-      (println (& sample))
-      (println (& empty-line))
-      (match (parse (& sample))
-        ((Result:Ok val)
-          (do
-            (let min-hdr "Parsed successfully. Minified output:")
-            (println (& min-hdr))
-            (let min-out (stringify (& val)))
-            (println (& min-out))
-            (println (& empty-line))
-            (let pretty-hdr "Pretty-printed output:")
-            (println (& pretty-hdr))
-            (let pretty-out (stringify-pretty (& val) 2))
-            (println (& pretty-out))
-            0))
-        ((Result:Err err)
-          (match err
-            ((ParseError :message msg :offset _ :line _ :column _)
-              (do
-                (println (& msg))
-                1))))))
-    (do
-      (let mode (match (arg 0) ((Option:Some m) m) ((Option:None) "")))
-      (let flag-help "--help")
-      (let flag-h "-h")
-      (let flag-bench "--bench")
-      (let flag-minify "--minify")
-      (let flag-pretty "--pretty")
-      (let flag-file "--file")
-      (if (or (equals (& mode) (& flag-help)) (equals (& mode) (& flag-h)))
-        (do
-          (print-help)
-          0)
-        (if (equals (& mode) (& flag-bench))
-          (do
-            (run-benchmark)
-            0)
-          (if (equals (& mode) (& flag-minify))
-            (if (< argc 2)
-              (do
-                (let err-req "Error: --minify requires a JSON string argument")
-                (println (& err-req))
-                1)
-              (match (arg 1)
-                ((Option:Some input)
-                  (match (parse (& input))
-                    ((Result:Ok val)
-                      (do
-                        (let out (stringify (& val)))
-                        (println (& out))
-                        0))
-                    ((Result:Err err)
-                      (match err
-                        ((ParseError :message msg :offset _ :line _ :column _)
-                          (do
-                            (let prefix "Parse error: ")
-                            (let full-err (concat (& prefix) (& msg)))
-                            (println (& full-err))
-                            1))))))
-                ((Option:None) 1)))
-            (if (equals (& mode) (& flag-pretty))
-              (if (< argc 2)
-                (do
-                  (let err-req "Error: --pretty requires a JSON string argument")
-                  (println (& err-req))
-                  1)
-                (match (arg 1)
-                  ((Option:Some input)
-                    (match (parse (& input))
-                      ((Result:Ok val)
-                        (do
-                          (let out (stringify-pretty (& val) 2))
-                          (println (& out))
-                          0))
-                      ((Result:Err err)
-                        (match err
-                          ((ParseError :message msg :offset _ :line _ :column _)
-                            (do
-                              (let prefix "Parse error: ")
-                              (let full-err (concat (& prefix) (& msg)))
-                              (println (& full-err))
-                              1))))))
-                  ((Option:None) 1)))
-              (if (equals (& mode) (& flag-file))
-                (if (< argc 2)
-                  (do
-                    (let err-req "Error: --file requires a file path argument")
-                    (println (& err-req))
-                    1)
-                  (match (arg 1)
-                    ((Option:Some file-path)
-                      (match (read (& file-path))
-                        ((Result:Ok content)
-                          (match (parse (& content))
-                            ((Result:Ok val)
-                              (do
-                                (let out (stringify-pretty (& val) 2))
-                                (println (& out))
-                                0))
-                            ((Result:Err err)
-                              (match err
-                                ((ParseError :message msg :offset _ :line l :column c)
-                                  (do
-                                    (let p1 "JSON syntax error at line ")
-                                    (let p2 (from-i64 l))
-                                    (let p3 ", col ")
-                                    (let p4 (from-i64 c))
-                                    (let p5 ": ")
-                                    (let s1 (concat (& p1) (& p2)))
-                                    (let s2 (concat (& p3) (& p4)))
-                                    (let s3 (concat (& p5) (& msg)))
-                                    (let s12 (concat (& s1) (& s2)))
-                                    (let full (concat (& s12) (& s3)))
-                                    (println (& full))
-                                    1))))))
-                        ((Result:Err _)
-                          (do
-                            (let fail-msg "Failed to read file: ")
-                            (let full (concat (& fail-msg) (& file-path)))
-                            (println (& full))
-                            1))))
-                    ((Option:None) 1)))
-                (do
-                  (let unk "Unknown argument. Use --help for usage instructions.")
-                  (println (& unk))
-                  1)))))))))
+  (if (<= (args-len) 0)
+    (run-demo)
+    (match (arg 0)
+      ((Option:Some mode) (dispatch (& mode)))
+      ((Option:None) (run-demo)))))
 
 ; =========================================================================
 ; TEST SUITE
@@ -236,10 +218,8 @@
     ((Result:Ok vt)
       (match (parse (& s-false))
         ((Result:Ok vf)
-          (do
-            (let bt (match (as-bool (& vt)) ((Option:Some b) b) ((Option:None) false)))
-            (let bf (match (as-bool (& vf)) ((Option:Some b) b) ((Option:None) true)))
-            (and bt (not bf))))
+          (and (match (as-bool (& vt)) ((Option:Some b) b) ((Option:None) false))
+            (match (as-bool (& vf)) ((Option:Some b) (not b)) ((Option:None) false))))
         ((Result:Err _) false)))
     ((Result:Err _) false)))
 
@@ -250,12 +230,15 @@
     ((Result:Ok v1)
       (match (parse (& s2))
         ((Result:Ok v2)
-          (do
-            (let n1 (match (as-int (& v1)) ((Option:Some n) n) ((Option:None) 0)))
-            (let n2 (match (as-int (& v2)) ((Option:Some n) n) ((Option:None) 0)))
-            (and (= n1 42) (= n2 -12345))))
+          (and (equal-i64 (unwrap-int (& v1)) 42)
+            (equal-i64 (unwrap-int (& v2)) -12345)))
         ((Result:Err _) false)))
     ((Result:Err _) false)))
+
+(fn unwrap-int ((v (& JsonValue))) -> i64
+  (match (as-int v)
+    ((Option:Some n) n)
+    ((Option:None) 0)))
 
 (test "parse floating point numbers"
   (let s "3.14159")
@@ -281,7 +264,7 @@
   (match (parse (& s))
     ((Result:Ok v)
       (match (as-str (& v))
-        ((Option:Some str-val) (equals (& str-val) (& expected)))
+        ((Option:Some str-val) (equal-text (& str-val) (& expected)))
         ((Option:None) false)))
     ((Result:Err _) false)))
 
@@ -291,7 +274,7 @@
   (match (parse (& s))
     ((Result:Ok v)
       (match (as-str (& v))
-        ((Option:Some str-val) (equals (& str-val) (& expected)))
+        ((Option:Some str-val) (equal-text (& str-val) (& expected)))
         ((Option:None) false)))
     ((Result:Err _) false)))
 
@@ -301,7 +284,7 @@
   (match (parse (& s))
     ((Result:Ok v)
       (match (as-str (& v))
-        ((Option:Some str-val) (equals (& str-val) (& expected)))
+        ((Option:Some str-val) (equal-text (& str-val) (& expected)))
         ((Option:None) false)))
     ((Result:Err _) false)))
 
@@ -312,7 +295,7 @@
     ((Result:Ok va)
       (match (parse (& so))
         ((Result:Ok vo)
-          (and (= (arr-len (& va)) 0) (= (obj-len (& vo)) 0)))
+          (and (equal-i64 (arr-len (& va)) 0) (equal-i64 (obj-len (& vo)) 0)))
         ((Result:Err _) false)))
     ((Result:Err _) false)))
 
@@ -321,7 +304,7 @@
   (match (parse (& s))
     ((Result:Ok v)
       (and (is-arr (& v))
-        (= (arr-len (& v)) 3)))
+        (equal-i64 (arr-len (& v)) 3)))
     ((Result:Err _) false)))
 
 (test "parse object and access fields"
@@ -333,20 +316,15 @@
   (match (parse (& s))
     ((Result:Ok v)
       (do
-        (let name (get-field (& v) (& f-name)))
-        (let age (get-field (& v) (& f-age)))
-        (let active (get-field (& v) (& f-active)))
-        (let name-ok (match name
+        (let name-ok (match (get-field (& v) (& f-name))
             ((Option:Some nv) (match (as-str (& nv))
-                ((Option:Some s-val) (equals (& s-val) (& exp-name)))
+                ((Option:Some s-val) (equal-text (& s-val) (& exp-name)))
                 ((Option:None) false)))
             ((Option:None) false)))
-        (let age-ok (match age
-            ((Option:Some av) (match (as-int (& av))
-                ((Option:Some n) (= n 30))
-                ((Option:None) false)))
+        (let age-ok (match (get-field (& v) (& f-age))
+            ((Option:Some av) (equal-i64 (unwrap-int (& av)) 30))
             ((Option:None) false)))
-        (let active-ok (match active
+        (let active-ok (match (get-field (& v) (& f-active))
             ((Option:Some acv) (match (as-bool (& acv))
                 ((Option:Some b) b)
                 ((Option:None) false)))
@@ -374,16 +352,16 @@
   (let s3 "[1, 2, ]")
   (let s4 "{\"key\": 1,}")
   (let s5 "123 extra")
-  (let r1 (parse (& s1)))
-  (let r2 (parse (& s2)))
-  (let r3 (parse (& s3)))
-  (let r4 (parse (& s4)))
-  (let r5 (parse (& s5)))
-  (and (match r1 ((Result:Ok _) false) ((Result:Err _) true))
-    (and (match r2 ((Result:Ok _) false) ((Result:Err _) true))
-      (and (match r3 ((Result:Ok _) false) ((Result:Err _) true))
-        (and (match r4 ((Result:Ok _) false) ((Result:Err _) true))
-          (match r5 ((Result:Ok _) false) ((Result:Err _) true)))))))
+  (and (fails-to-parse (& s1))
+    (and (fails-to-parse (& s2))
+      (and (fails-to-parse (& s3))
+        (and (fails-to-parse (& s4))
+          (fails-to-parse (& s5)))))))
+
+(fn fails-to-parse ((s (& String))) -> bool
+  (match (parse s)
+    ((Result:Ok _) false)
+    ((Result:Err _) true)))
 
 (test "parse empty string"
   (let s "\"\"")
@@ -391,7 +369,7 @@
   (match (parse (& s))
     ((Result:Ok v)
       (match (as-str (& v))
-        ((Option:Some str-val) (equals (& str-val) (& expected)))
+        ((Option:Some str-val) (equal-text (& str-val) (& expected)))
         ((Option:None) false)))
     ((Result:Err _) false)))
 
@@ -430,7 +408,7 @@
       (match (get-index (& v) 1)
         ((Option:Some elem)
           (match (as-str (& elem))
-            ((Option:Some sv) (equals (& sv) (& exp)))
+            ((Option:Some sv) (equal-text (& sv) (& exp)))
             ((Option:None) false)))
         ((Option:None) false)))
     ((Result:Err _) false)))
@@ -438,4 +416,64 @@
 (test "builder functions"
   (let arr (arr-add (arr-add (arr-empty) (json-int 10)) (json-int 20)))
   (let obj (obj-add (obj-empty) "items" arr))
-  (= (obj-len (& obj)) 1))
+  (equal-i64 (obj-len (& obj)) 1))
+
+(test "json-equals ignores member order"
+  (let a (obj-add (obj-add (obj-empty) "a" (json-int 1)) "b" (json-int 2)))
+  (let b (obj-add (obj-add (obj-empty) "b" (json-int 2)) "a" (json-int 1)))
+  (json-equals (& a) (& b)))
+
+(test "short escapes round trip through stringify"
+  (let source "\"a\\nb\\tc\\\"d\\\\e\\bf\\fg\"")
+  (match (parse (& source))
+    ((Result:Ok val) (equal-text (& (stringify (& val))) (& source)))
+    ((Result:Err _) false)))
+
+(test "control characters serialize as unicode escapes"
+  (let source "\"\\u0001\\u001f\"")
+  (match (parse (& source))
+    ((Result:Ok val) (equal-text (& (stringify (& val))) (& source)))
+    ((Result:Err _) false)))
+
+(test "deeply nested arrays parse"
+  (let source "[[[[[[[[[[42]]]]]]]]]]")
+  (match (parse (& source))
+    ((Result:Ok v)
+      (match (get-index (& v) 0)
+        ((Option:Some l1)
+          (match (get-index (& l1) 0)
+            ((Option:Some l2) (equal-i64 (arr-len (& l2)) 1))
+            ((Option:None) false)))
+        ((Option:None) false)))
+    ((Result:Err _) false)))
+
+(test "missing field and out-of-range index answer none"
+  (let obj-source "{\"a\":1}")
+  (let arr-source "[1,2]")
+  (let missing "zz")
+  (match (parse (& obj-source))
+    ((Result:Ok ov)
+      (match (parse (& arr-source))
+        ((Result:Ok av)
+          (and (match (get-field (& ov) (& missing))
+              ((Option:None) true)
+              ((Option:Some _) false))
+            (and (match (get-index (& av) 5)
+                ((Option:None) true)
+                ((Option:Some _) false))
+              (match (get-index (& av) -1)
+                ((Option:None) true)
+                ((Option:Some _) false)))))
+        ((Result:Err _) false)))
+    ((Result:Err _) false)))
+
+(test "integers and floats stay distinct"
+  (let si "1")
+  (let sf "1.0")
+  (match (parse (& si))
+    ((Result:Ok vi)
+      (match (parse (& sf))
+        ((Result:Ok vf)
+          (and (is-int (& vi)) (is-float (& vf)) (not (is-int (& vf)))))
+        ((Result:Err _) false)))
+    ((Result:Err _) false)))
