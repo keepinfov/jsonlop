@@ -1,14 +1,33 @@
-; High-performance JSON parser for Slopium.
-; RFC 8259 compliant.
+;; RFC 8259-compliant recursive-descent JSON parser.
+;;
+;; Scanning is byte-oriented over the source in place: an unescaped string
+;; literal becomes a substring of its input, positions are plain indices, and
+;; the tree is the only thing allocated besides escape decoding.
 
 (take std:prelude Result Ok Err Option)
-(take std:string byte-at substring from-bytes from-i64 concat to-i64)
+(take std:string byte-at substring from-bytes concat to-i64)
 (take std:float to-f64)
 (take json:types JsonValue JsonMember ParseError)
 
 (export
   parse
   parse-with-error)
+
+;; The bytes that drive the scanner, named once instead of spelled in digits.
+(const byte-tab 9)
+(const byte-newline 10)
+(const byte-cr 13)
+(const byte-space 32)
+(const byte-quote 34)
+(const byte-comma 44)
+(const byte-minus 45)
+(const byte-dot 46)
+(const byte-colon 58)
+(const byte-lbracket 91)
+(const byte-backslash 92)
+(const byte-rbracket 93)
+(const byte-lbrace 123)
+(const byte-rbrace 125)
 
 (enum ValueResult
   (ValOk ((val JsonValue) (next-pos i64)))
@@ -22,10 +41,27 @@
   (NumOk ((val JsonValue) (next-pos i64)))
   (NumErr ((err String) (pos i64))))
 
-; --- Whitespace utilities ---
+;; How the search for a string literal's closing quote ended.
+(enum StrScan
+  (ScanClean ((end i64)))
+  (ScanEscaped ((end i64)))
+  (ScanFailed ((err String) (pos i64))))
 
-(fn is-ws ((b i64)) -> bool
-  (or (= b 32) (or (= b 9) (or (= b 10) (= b 13)))))
+;; How a \uXXXX escape that opened a high surrogate ended.
+(enum Surrogate
+  (Pair ((cp i64) (next i64)))
+  Lone)
+
+;; How a container scan ended: the position is kept in `p`, the list itself
+;; moves into its JsonValue only after the loop is gone.
+(enum ScanEnd
+  Done
+  (Failed ((err String) (pos i64))))
+
+; --- Whitespace ---
+
+(fn (inline) is-ws ((b i64)) -> bool
+  (or (= b byte-space) (= b byte-tab) (= b byte-newline) (= b byte-cr)))
 
 (fn skip-ws ((src (& String)) (pos i64) (len-src i64)) -> i64
   (let mut p pos)
@@ -33,7 +69,7 @@
     (set p (+ p 1)))
   p)
 
-; --- Position / Line / Column calculation for error reporting ---
+; --- Position / line / column for error reporting ---
 
 (fn make-error ((msg String) (src (& String)) (pos i64) (len-src i64)) -> ParseError
   (let bounded-pos (if (< pos 0) 0 (if (> pos len-src) len-src pos)))
@@ -41,18 +77,16 @@
   (let mut col 1)
   (let mut idx 0)
   (while (< idx bounded-pos)
-    (let b (byte-at src idx))
-    (if (= b 10)
-      (do
-        (set line (+ line 1))
-        (set col 1))
-      (set col (+ col 1)))
+    (when (= (byte-at src idx) byte-newline)
+      (set line (+ line 1))
+      (set col 0))
+    (set col (+ col 1))
     (set idx (+ idx 1)))
   (ParseError :message msg :offset bounded-pos :line line :column col))
 
-; --- Hex digit decoding ---
+; --- Hex digits ---
 
-(fn hex-val ((b i64)) -> i64
+(fn (inline) hex-val ((b i64)) -> i64
   (if (and (>= b 48) (<= b 57))
     (- b 48)
     (if (and (>= b 65) (<= b 70))
@@ -61,163 +95,126 @@
         (+ (- b 97) 10)
         -1))))
 
-; --- String parsing with fast-path ---
+(fn hex-quad ((src (& String)) (at i64)) -> i64
+  (let h1 (hex-val (byte-at src at)))
+  (let h2 (hex-val (byte-at src (+ at 1))))
+  (let h3 (hex-val (byte-at src (+ at 2))))
+  (let h4 (hex-val (byte-at src (+ at 3))))
+  (if (or (< h1 0) (< h2 0) (< h3 0) (< h4 0))
+    -1
+    (+ (+ (+ (shl h1 12) (shl h2 8)) (shl h3 4)) h4)))
+
+; --- Strings ---
 
 (fn parse-string ((src (& String)) (pos i64) (len-src i64)) -> StrResult
-  (if (or (>= pos len-src) (!= (byte-at src pos) 34))
+  (if (or (>= pos len-src) (!= (byte-at src pos) byte-quote))
     (StrResult:StrErr "expected '\"' at start of string" pos)
+    (match (scan-string src (+ pos 1) len-src)
+      ((StrScan:ScanFailed err err-p) (StrResult:StrErr err err-p))
+      ((StrScan:ScanClean end)
+        ; Fast path: the literal has no escapes, so the value is a slice.
+        (StrResult:StrOk (substring src (+ pos 1) end) (+ end 1)))
+      ((StrScan:ScanEscaped end) (decode-escaped-string src (+ pos 1) end)))))
+
+(fn scan-string ((src (& String)) (start i64) (len-src i64)) -> StrScan
+  (let mut idx start)
+  (let mut escaped false)
+  (loop
+    (if (>= idx len-src)
+      (break (StrScan:ScanFailed "unterminated string literal" len-src))
+      (let b (byte-at src idx))
+      (if (= b byte-quote)
+        (break (if escaped (StrScan:ScanEscaped idx) (StrScan:ScanClean idx)))
+        (do
+          (when (= b byte-backslash)
+            (set escaped true)
+            (set idx (+ idx 1))
+            (if (>= idx len-src)
+              (break (StrScan:ScanFailed "unterminated escape sequence in string" idx))
+              (when (= (byte-at src idx) 117)
+                (set idx (+ idx 4))
+                (when (>= idx len-src)
+                  (break (StrScan:ScanFailed "incomplete unicode escape sequence" idx))))))
+          (when (< b 32)
+            (break (StrScan:ScanFailed "unescaped control character in string" idx)))
+          (set idx (+ idx 1)))))))
+
+(fn (inline) is-simple-escape ((esc i64)) -> bool
+  (match esc
+    (34 true)
+    (47 true)
+    (92 true)
+    (98 true)
+    (102 true)
+    (110 true)
+    (114 true)
+    (116 true)
+    (_ false)))
+
+(fn (inline) simple-escape-byte ((esc i64)) -> i64
+  (match esc
+    (34 34)
+    (47 47)
+    (92 92)
+    (98 8)
+    (102 12)
+    (110 10)
+    (114 13)
+    (116 9)
+    (_ 0)))
+
+(fn read-surrogate ((src (& String)) (high i64) (idx i64) (end-pos i64)) -> Surrogate
+  (if (and (<= (+ idx 6) end-pos)
+      (= (byte-at src idx) byte-backslash)
+      (= (byte-at src (+ idx 1)) 117))
     (do
-      (let start (+ pos 1))
-      (let mut idx start)
-      (let mut has-escape false)
-      (let mut err-msg "")
-      (let mut err-pos -1)
-      (let mut end-pos -1)
-
-      (while (< idx len-src)
-        (let b (byte-at src idx))
-        (if (= b 34)
-          (do
-            (set end-pos idx)
-            (break))
-          (if (= b 92)
-            (do
-              (set has-escape true)
-              (set idx (+ idx 1))
-              (if (>= idx len-src)
-                (do
-                  (set err-msg "unterminated escape sequence in string")
-                  (set err-pos idx)
-                  (break))
-                (do
-                  (let esc (byte-at src idx))
-                  (if (= esc 117) ; 'u'
-                    (do
-                      (set idx (+ idx 4))
-                      (if (>= idx len-src)
-                        (do
-                          (set err-msg "incomplete unicode escape sequence")
-                          (set err-pos idx)
-                          (break))
-                        ()))
-                    ()))))
-            (if (< b 32)
-              (do
-                (set err-msg "unescaped control character in string")
-                (set err-pos idx)
-                (break))
-              ())))
-        (set idx (+ idx 1)))
-
-      (if (!= err-pos -1)
-        (StrResult:StrErr err-msg err-pos)
-        (if (= end-pos -1)
-          (StrResult:StrErr "unterminated string literal" len-src)
-          (if (not has-escape)
-            ; Fast path: single substring slice, 0-copy scan
-            (StrResult:StrOk (substring src start end-pos) (+ end-pos 1))
-            ; Escape decoding path
-            (decode-escaped-string src start end-pos)))))))
+      (let low (hex-quad src (+ idx 2)))
+      (if (and (>= low 0xDC00) (<= low 0xDFFF))
+        (Surrogate:Pair (+ (+ 0x10000 (shl (- high 0xD800) 10)) (- low 0xDC00)) (+ idx 6))
+        (Surrogate:Lone)))
+    (Surrogate:Lone)))
 
 (fn empty-bytes () -> (List i64)
   (list))
 
-(fn empty-values () -> (List JsonValue)
-  (list))
-
-(fn empty-members () -> (List JsonMember)
-  (list))
-
-(fn is-simple-escape ((esc i64)) -> bool
-  (or (= esc 34)
-    (or (= esc 92)
-      (or (= esc 47)
-        (or (= esc 98)
-          (or (= esc 102)
-            (or (= esc 110)
-              (or (= esc 114) (= esc 116)))))))))
-
-(fn simple-escape-byte ((esc i64)) -> i64
-  (if (= esc 34) 34
-    (if (= esc 92) 92
-      (if (= esc 47) 47
-        (if (= esc 98) 8
-          (if (= esc 102) 12
-            (if (= esc 110) 10
-              (if (= esc 114) 13
-                (if (= esc 116) 9
-                  0)))))))))
-
 (fn decode-escaped-string ((src (& String)) (start i64) (end-pos i64)) -> StrResult
   (let mut bytes (empty-bytes))
   (let mut idx start)
-  (let mut fail false)
-  (let mut err-msg "")
-  (let mut err-pos -1)
-
-  (while (< idx end-pos)
-    (let b (byte-at src idx))
-    (if (!= b 92) ; not '\'
+  (loop
+    (if (>= idx end-pos)
       (do
-        (push (&mut bytes) b)
-        (set idx (+ idx 1)))
-      (do
-        (set idx (+ idx 1))
-        (let esc (byte-at src idx))
-        (if (is-simple-escape esc)
-          (do
-            (push (&mut bytes) (simple-escape-byte esc))
-            (set idx (+ idx 1)))
-          (if (= esc 117) ; 'u'
+        (let view (slice (& bytes) 0 (len (& bytes))))
+        (break (StrResult:StrOk (from-bytes (& view)) (+ end-pos 1))))
+      (let b (byte-at src idx))
+      (if (!= b byte-backslash)
+        (do
+          (push (&mut bytes) b)
+          (set idx (+ idx 1)))
+        (do
+          (set idx (+ idx 1))
+          (let esc (byte-at src idx))
+          (if (is-simple-escape esc)
             (do
-              (set idx (+ idx 1))
-              (let h1 (hex-val (byte-at src idx)))
-              (let h2 (hex-val (byte-at src (+ idx 1))))
-              (let h3 (hex-val (byte-at src (+ idx 2))))
-              (let h4 (hex-val (byte-at src (+ idx 3))))
-              (if (or (< h1 0) (or (< h2 0) (or (< h3 0) (< h4 0))))
-                (do
-                  (set fail true)
-                  (set err-msg "invalid hex digit in unicode escape")
-                  (set err-pos idx)
-                  (break))
-                (do
-                  (let mut cp (+ (+ (+ (shl h1 12) (shl h2 8)) (shl h3 4)) h4))
-                  (set idx (+ idx 4))
-                  ; Check surrogate pair
-                  (if (and (>= cp 0xD800) (<= cp 0xDBFF))
-                    (if (and (<= (+ idx 6) end-pos)
-                        (and (= (byte-at src idx) 92)
-                          (= (byte-at src (+ idx 1)) 117)))
-                      (do
-                        (let s1 (hex-val (byte-at src (+ idx 2))))
-                        (let s2 (hex-val (byte-at src (+ idx 3))))
-                        (let s3 (hex-val (byte-at src (+ idx 4))))
-                        (let s4 (hex-val (byte-at src (+ idx 5))))
-                        (if (and (>= s1 0) (and (>= s2 0) (and (>= s3 0) (>= s4 0))))
-                          (do
-                            (let low-cp (+ (+ (+ (shl s1 12) (shl s2 8)) (shl s3 4)) s4))
-                            (if (and (>= low-cp 0xDC00) (<= low-cp 0xDFFF))
-                              (do
-                                (set cp (+ (+ 0x10000 (shl (- cp 0xD800) 10)) (- low-cp
-                                      0xDC00)))
-                                (set idx (+ idx 6)))
-                              ()))
-                          ()))
-                      ())
-                    ())
-                  (append-utf8 (&mut bytes) cp))))
-            (do
-              (set fail true)
-              (set err-msg "invalid escape character")
-              (set err-pos idx)
-              (break)))))))
-
-  (if fail
-    (StrResult:StrErr err-msg err-pos)
-    (do
-      (let slice-view (slice (& bytes) 0 (len (& bytes))))
-      (StrResult:StrOk (from-bytes (& slice-view)) (+ end-pos 1)))))
+              (push (&mut bytes) (simple-escape-byte esc))
+              (set idx (+ idx 1)))
+            (if (= esc 117)
+              (do
+                (set idx (+ idx 1))
+                (let cp (hex-quad src idx))
+                (if (< cp 0)
+                  (break (StrResult:StrErr "invalid hex digit in unicode escape" idx))
+                  (do
+                    (set idx (+ idx 4))
+                    (let combined
+                      (if (and (>= cp 0xD800) (<= cp 0xDBFF))
+                        (match (read-surrogate src cp idx end-pos)
+                          ((Surrogate:Pair merged next)
+                            (set idx next)
+                            merged)
+                          ((Surrogate:Lone) cp))
+                        cp))
+                    (append-utf8 (&mut bytes) combined))))
+              (break (StrResult:StrErr "invalid escape character" idx)))))))))
 
 (fn append-utf8 ((bytes (&mut (List i64))) (cp i64)) -> unit
   (if (<= cp 0x7F)
@@ -237,7 +234,16 @@
           (push bytes (bit-or 0x80 (bit-and (shr cp 6) 0x3F)))
           (push bytes (bit-or 0x80 (bit-and cp 0x3F))))))))
 
-; --- Number parsing ---
+; --- Numbers ---
+
+(fn (inline) is-digit ((b i64)) -> bool
+  (and (>= b 48) (<= b 57)))
+
+(fn (inline) skip-digits ((src (& String)) (from i64) (len-src i64)) -> i64
+  (let mut p from)
+  (while (and (< p len-src) (is-digit (byte-at src p)))
+    (set p (+ p 1)))
+  p)
 
 (fn make-repeat-zeros ((count i64)) -> String
   (let mut out "")
@@ -255,66 +261,56 @@
   (let mut dot-pos -1)
   (let mut idx digits-start)
   (while (< idx m-len)
-    (if (= (byte-at mantissa idx) 46)
-      (do
-        (set dot-pos idx)
-        (break))
-      ())
+    (when (= (byte-at mantissa idx) byte-dot)
+      (set dot-pos idx)
+      (set idx m-len))
     (set idx (+ idx 1)))
   (let orig-frac-len (if (= dot-pos -1) 0 (- (- m-len dot-pos) 1)))
   (let digits-str
     (if (= dot-pos -1)
       (substring mantissa digits-start m-len)
-      (do
-        (let int-part (substring mantissa digits-start dot-pos))
-        (let frac-part (substring mantissa (+ dot-pos 1) m-len))
-        (concat (& int-part) (& frac-part)))))
+      (let int-part (substring mantissa digits-start dot-pos))
+      (let frac-part (substring mantissa (+ dot-pos 1) m-len))
+      (concat (& int-part) (& frac-part))))
   (let new-frac-len (- orig-frac-len exp-val))
   (let sign-str (if is-neg "-" ""))
   (let d-len (len (& digits-str)))
   (let normalized
     (if (<= new-frac-len 0)
       (do
-        (let trailing-zeros (make-repeat-zeros (- 0 new-frac-len)))
-        (let dot-zero ".0")
-        (let part1 (concat (& sign-str) (& digits-str)))
-        (let part2 (concat (& part1) (& trailing-zeros)))
-        (concat (& part2) (& dot-zero)))
+        (let head (concat (& sign-str) (& digits-str)))
+        (let zeros (make-repeat-zeros (- 0 new-frac-len)))
+        (let with-zeros (concat (& head) (& zeros)))
+        (concat (& with-zeros) (& ".0")))
       (if (> d-len new-frac-len)
         (do
-          (let int-digits-len (- d-len new-frac-len))
-          (let int-p (substring (& digits-str) 0 int-digits-len))
-          (let frac-p (substring (& digits-str) int-digits-len d-len))
-          (let dot ".")
-          (let s-int (concat (& sign-str) (& int-p)))
-          (let s-dot (concat (& s-int) (& dot)))
-          (concat (& s-dot) (& frac-p)))
+          (let split (- d-len new-frac-len))
+          (let int-p (substring (& digits-str) 0 split))
+          (let frac-p (substring (& digits-str) split d-len))
+          (let signed (concat (& sign-str) (& int-p)))
+          (let dotted (concat (& ".") (& frac-p)))
+          (concat (& signed) (& dotted)))
         (do
-          (let lead-zeros (make-repeat-zeros (- new-frac-len d-len)))
-          (let z-dot "0.")
-          (let s-pre (concat (& sign-str) (& z-dot)))
-          (let s-mid (concat (& s-pre) (& lead-zeros)))
-          (concat (& s-mid) (& digits-str))))))
+          (let zeros (make-repeat-zeros (- new-frac-len d-len)))
+          (let pre (concat (& sign-str) (& "0.")))
+          (let mid (concat (& pre) (& zeros)))
+          (concat (& mid) (& digits-str))))))
   (to-f64 (& normalized)))
 
 (fn parse-float-with-exponent ((text (& String))) -> (Option f64)
   (let size (len text))
   (let mut e-pos -1)
   (let mut idx 0)
-  (while (< idx size)
-    (let b (byte-at text idx))
-    (if (or (= b 101) (= b 69)) ; 'e' or 'E'
-      (do
-        (set e-pos idx)
-        (break))
-      ())
+  (while (and (< idx size) (= e-pos -1))
+    (when (or (= (byte-at text idx) 101) (= (byte-at text idx) 69))
+      (set e-pos idx))
     (set idx (+ idx 1)))
   (if (= e-pos -1)
     (to-f64 text)
     (do
       (let mantissa-str (substring text 0 e-pos))
       (let exp-part-start
-        (if (and (< (+ e-pos 1) size) (= (byte-at text (+ e-pos 1)) 43)) ; '+'
+        (if (and (< (+ e-pos 1) size) (= (byte-at text (+ e-pos 1)) 43))
           (+ e-pos 2)
           (+ e-pos 1)))
       (let exp-str (substring text exp-part-start size))
@@ -323,292 +319,192 @@
           (normalize-exp-and-parse-float (& mantissa-str) exp-val))
         ((Option:None) (Option:None))))))
 
-(fn is-digit ((b i64)) -> bool
-  (and (>= b 48) (<= b 57)))
+(fn finish-number ((src (& String)) (start i64) (end i64) (is-float bool)) -> NumResult
+  (let num-str (substring src start end))
+  (if is-float
+    (match (parse-float-with-exponent (& num-str))
+      ((Option:Some f) (NumResult:NumOk (JsonValue:Float f) end))
+      ((Option:None) (NumResult:NumErr "invalid floating-point number" start)))
+    (match (to-i64 (& num-str))
+      ((Option:Some i) (NumResult:NumOk (JsonValue:Int i) end))
+      ((Option:None)
+        ; An integer past i64 range survives as a float.
+        (match (parse-float-with-exponent (& num-str))
+          ((Option:Some f) (NumResult:NumOk (JsonValue:Float f) end))
+          ((Option:None) (NumResult:NumErr "integer out of range" start)))))))
+
+(fn parse-number-rest ((src (& String)) (start i64) (int-end i64) (len-src i64)) -> NumResult
+  (let mut p int-end)
+  (let mut is-float false)
+  (loop
+    (when (and (< p len-src) (= (byte-at src p) byte-dot))
+      (set is-float true)
+      (set p (+ p 1))
+      (if (or (>= p len-src) (not (is-digit (byte-at src p))))
+        (break (NumResult:NumErr "expected digit after '.' in number" p))
+        (set p (skip-digits src p len-src))))
+    (when (and (< p len-src) (or (= (byte-at src p) 101) (= (byte-at src p) 69)))
+      (set is-float true)
+      (set p (+ p 1))
+      (when (and (< p len-src) (or (= (byte-at src p) 43) (= (byte-at src p) byte-minus)))
+        (set p (+ p 1)))
+      (if (or (>= p len-src) (not (is-digit (byte-at src p))))
+        (break (NumResult:NumErr "expected digit in exponent" p))
+        (set p (skip-digits src p len-src))))
+    (break (finish-number src start p is-float))))
 
 (fn parse-number ((src (& String)) (pos i64) (len-src i64)) -> NumResult
   (let start pos)
   (let mut p pos)
-  (let mut is-negative false)
-
-  ; Optional leading '-'
-  (if (and (< p len-src) (= (byte-at src p) 45))
-    (do
-      (set is-negative true)
-      (set p (+ p 1)))
-    ())
-
+  (when (and (< p len-src) (= (byte-at src p) byte-minus))
+    (set p (+ p 1)))
   (if (>= p len-src)
     (NumResult:NumErr "expected digit after '-'" p)
-    (do
-      (let first-digit (byte-at src p))
-      (if (not (is-digit first-digit))
-        (NumResult:NumErr "expected digit in number" p)
+    (let first-digit (byte-at src p))
+    (if (not (is-digit first-digit))
+      (NumResult:NumErr "expected digit in number" p)
+      (if (= first-digit 48)
+        ; A leading zero cannot be followed directly by another digit.
         (do
-          (if (= first-digit 48) ; '0'
-            (do
-              (set p (+ p 1))
-              ; Leading zero cannot be followed directly by another digit
-              (if (and (< p len-src) (is-digit (byte-at src p)))
-                (NumResult:NumErr "leading zero not allowed in number" p)
-                (parse-number-rest src start p len-src is-negative)))
-            (do
-              (while (and (< p len-src) (is-digit (byte-at src p)))
-                (set p (+ p 1)))
-              (parse-number-rest src start p len-src is-negative))))))))
-
-(fn parse-number-rest ((src (& String)) (start i64) (int-end i64) (len-src i64) (
-      is-negative bool)) -> NumResult
-  (let mut p int-end)
-  (let mut is-float false)
-  (let mut invalid false)
-  (let mut err-msg "")
-  (let mut err-pos -1)
-
-  ; Fractional part
-  (if (and (< p len-src) (= (byte-at src p) 46)) ; '.'
-    (do
-      (set is-float true)
-      (set p (+ p 1))
-      (if (or (>= p len-src) (not (is-digit (byte-at src p))))
+          (set p (+ p 1))
+          (if (and (< p len-src) (is-digit (byte-at src p)))
+            (NumResult:NumErr "leading zero not allowed in number" p)
+            (parse-number-rest src start p len-src)))
         (do
-          (set invalid true)
-          (set err-msg "expected digit after '.' in number")
-          (set err-pos p))
-        (while (and (< p len-src) (is-digit (byte-at src p)))
-          (set p (+ p 1)))))
-    ())
+          (set p (skip-digits src p len-src))
+          (parse-number-rest src start p len-src))))))
 
-  ; Exponent part
-  (if (and (not invalid)
-      (and (< p len-src)
-        (or (= (byte-at src p) 101) (= (byte-at src p) 69)))) ; 'e' or 'E'
-    (do
-      (set is-float true)
-      (set p (+ p 1))
-      (if (and (< p len-src) (or (= (byte-at src p) 43) (= (byte-at src p) 45))) ; '+' or '-'
-        (set p (+ p 1))
-        ())
-      (if (or (>= p len-src) (not (is-digit (byte-at src p))))
-        (do
-          (set invalid true)
-          (set err-msg "expected digit in exponent")
-          (set err-pos p))
-        (while (and (< p len-src) (is-digit (byte-at src p)))
-          (set p (+ p 1)))))
-    ())
+; --- Literals: true, false, null ---
 
-  (if invalid
-    (NumResult:NumErr err-msg err-pos)
-    (if is-float
-      (do
-        (let num-str (substring src start p))
-        (match (parse-float-with-exponent (& num-str))
-          ((Option:Some f) (NumResult:NumOk (JsonValue:Float f) p))
-          ((Option:None) (NumResult:NumErr "invalid floating-point number" start))))
-      ; Integer path
-      (do
-        (let num-str (substring src start p))
-        (match (to-i64 (& num-str))
-          ((Option:Some i) (NumResult:NumOk (JsonValue:Int i) p))
-          ((Option:None)
-            ; If integer overflows i64, fallback to float
-            (match (parse-float-with-exponent (& num-str))
-              ((Option:Some f) (NumResult:NumOk (JsonValue:Float f) p))
-              ((Option:None) (NumResult:NumErr "integer out of range" start)))))))))
+(fn word-match ((src (& String)) (pos i64) (text (& String))) -> bool
+  (let size (len text))
+  (let mut i 0)
+  (loop
+    (if (>= i size)
+      (break true)
+      (if (= (byte-at src (+ pos i)) (byte-at text i))
+        (set i (+ i 1))
+        (break false)))))
 
-; --- Literal checks: true, false, null ---
+(fn literal ((src (& String)) (pos i64) (len-src i64) (text (& String)) (value JsonValue)) -> ValueResult
+  (let size (len text))
+  (if (and (<= (+ pos size) len-src) (word-match src pos text))
+    (ValueResult:ValOk value (+ pos size))
+    (ValueResult:ValErr
+      (concat (& (concat (& "invalid literal, expected '") text)) (& "'"))
+      pos)))
 
 (fn parse-literal ((src (& String)) (pos i64) (len-src i64)) -> ValueResult
-  (let b (byte-at src pos))
-  (if (= b 116) ; 't' (true)
-    (if (and (<= (+ pos 4) len-src)
-        (and (= (byte-at src (+ pos 1)) 114) ; 'r'
-          (and (= (byte-at src (+ pos 2)) 117) ; 'u'
-            (= (byte-at src (+ pos 3)) 101)))) ; 'e'
-      (ValueResult:ValOk (JsonValue:Bool true) (+ pos 4))
-      (ValueResult:ValErr "invalid literal, expected 'true'" pos))
-    (if (= b 102) ; 'f' (false)
-      (if (and (<= (+ pos 5) len-src)
-          (and (= (byte-at src (+ pos 1)) 97) ; 'a'
-            (and (= (byte-at src (+ pos 2)) 108) ; 'l'
-              (and (= (byte-at src (+ pos 3)) 115) ; 's'
-                (= (byte-at src (+ pos 4)) 101))))) ; 'e'
-        (ValueResult:ValOk (JsonValue:Bool false) (+ pos 5))
-        (ValueResult:ValErr "invalid literal, expected 'false'" pos))
-      (if (= b 110) ; 'n' (null)
-        (if (and (<= (+ pos 4) len-src)
-            (and (= (byte-at src (+ pos 1)) 117) ; 'u'
-              (and (= (byte-at src (+ pos 2)) 108) ; 'l'
-                (= (byte-at src (+ pos 3)) 108)))) ; 'l'
-          (ValueResult:ValOk (JsonValue:Null) (+ pos 4))
-          (ValueResult:ValErr "invalid literal, expected 'null'" pos))
-        (ValueResult:ValErr "unexpected character" pos)))))
+  (match (byte-at src pos)
+    (116 (literal src pos len-src (& "true") (JsonValue:Bool true)))
+    (102 (literal src pos len-src (& "false") (JsonValue:Bool false)))
+    (110 (literal src pos len-src (& "null") (JsonValue:Null)))
+    (_ (ValueResult:ValErr "unexpected character" pos))))
 
-; --- Recursive descent value parser ---
+; --- Values, arrays, objects ---
 
 (fn parse-value ((src (& String)) (pos i64) (len-src i64)) -> ValueResult
   (let p (skip-ws src pos len-src))
   (if (>= p len-src)
     (ValueResult:ValErr "unexpected end of JSON input" p)
-    (do
-      (let b (byte-at src p))
-      (if (= b 34) ; '"'
+    (match (byte-at src p)
+      (34
         (match (parse-string src p len-src)
           ((StrResult:StrOk s next-p) (ValueResult:ValOk (JsonValue:Str s) next-p))
-          ((StrResult:StrErr err err-p) (ValueResult:ValErr err err-p)))
-        (if (= b 123) ; '{'
-          (parse-object src p len-src)
-          (if (= b 91) ; '['
-            (parse-array src p len-src)
-            (if (or (= b 45) (is-digit b)) ; '-' or '0'..'9'
-              (match (parse-number src p len-src)
-                ((NumResult:NumOk val next-p) (ValueResult:ValOk val next-p))
-                ((NumResult:NumErr err err-p) (ValueResult:ValErr err err-p)))
-              (parse-literal src p len-src))))))))
+          ((StrResult:StrErr err err-p) (ValueResult:ValErr err err-p))))
+      (123 (parse-object src p len-src))
+      (91 (parse-array src p len-src))
+      ((b) when (or (= b byte-minus) (is-digit b))
+        (match (parse-number src p len-src)
+          ((NumResult:NumOk val next-p) (ValueResult:ValOk val next-p))
+          ((NumResult:NumErr err err-p) (ValueResult:ValErr err err-p))))
+      (_ (parse-literal src p len-src)))))
 
-; --- Array parser ---
+(fn empty-values () -> (List JsonValue)
+  (list))
+
+(fn empty-members () -> (List JsonMember)
+  (list))
 
 (fn parse-array ((src (& String)) (pos i64) (len-src i64)) -> ValueResult
-  (let mut p (+ pos 1)) ; skip '['
-  (set p (skip-ws src p len-src))
+  (let mut p (skip-ws src (+ pos 1) len-src))
   (if (>= p len-src)
     (ValueResult:ValErr "unterminated array literal" p)
-    (if (= (byte-at src p) 93) ; ']'
+    (if (= (byte-at src p) byte-rbracket)
       (ValueResult:ValOk (JsonValue:Arr (empty-values)) (+ p 1))
-      (do
-        (let mut items (empty-values))
-        (let mut fail false)
-        (let mut err-msg "")
-        (let mut err-pos -1)
-        (while true
+      (let mut items (empty-values))
+      (let done
+        (loop
           (match (parse-value src p len-src)
             ((ValueResult:ValOk val next-p)
               (do
                 (push (&mut items) val)
                 (set p (skip-ws src next-p len-src))
                 (if (>= p len-src)
-                  (do
-                    (set fail true)
-                    (set err-msg "unterminated array literal")
-                    (set err-pos p)
-                    (break))
-                  (do
-                    (let b (byte-at src p))
-                    (if (= b 93) ; ']'
+                  (break (ScanEnd:Failed "unterminated array literal" p))
+                  (let b (byte-at src p))
+                  (if (= b byte-rbracket)
+                    (do
+                      (set p (+ p 1))
+                      (break (ScanEnd:Done)))
+                    (if (= b byte-comma)
                       (do
                         (set p (+ p 1))
-                        (break))
-                      (if (= b 44) ; ','
-                        (do
-                          (set p (+ p 1))
-                          (set p (skip-ws src p len-src))
-                          (if (and (< p len-src) (= (byte-at src p) 93))
-                            (do
-                              (set fail true)
-                              (set err-msg "trailing comma in array")
-                              (set err-pos p)
-                              (break))
-                            ()))
-                        (do
-                          (set fail true)
-                          (set err-msg "expected ',' or ']' in array")
-                          (set err-pos p)
-                          (break))))))))
-            ((ValueResult:ValErr err ep)
-              (do
-                (set fail true)
-                (set err-msg err)
-                (set err-pos ep)
-                (break)))))
-        (if fail
-          (ValueResult:ValErr err-msg err-pos)
-          (ValueResult:ValOk (JsonValue:Arr items) p))))))
-
-; --- Object parser ---
+                        (set p (skip-ws src p len-src))
+                        (when (and (< p len-src) (= (byte-at src p) byte-rbracket))
+                          (break (ScanEnd:Failed "trailing comma in array" p))))
+                      (break (ScanEnd:Failed "expected ',' or ']' in array" p)))))))
+            ((ValueResult:ValErr err ep) (break (ScanEnd:Failed err ep))))))
+      (match done
+        ((ScanEnd:Failed err ep) (ValueResult:ValErr err ep))
+        ((ScanEnd:Done) (ValueResult:ValOk (JsonValue:Arr items) p))))))
 
 (fn parse-object ((src (& String)) (pos i64) (len-src i64)) -> ValueResult
-  (let mut p (+ pos 1)) ; skip '{'
-  (set p (skip-ws src p len-src))
+  (let mut p (skip-ws src (+ pos 1) len-src))
   (if (>= p len-src)
     (ValueResult:ValErr "unterminated object literal" p)
-    (if (= (byte-at src p) 125) ; '}'
+    (if (= (byte-at src p) byte-rbrace)
       (ValueResult:ValOk (JsonValue:Obj (empty-members)) (+ p 1))
-      (do
-        (let mut members (empty-members))
-        (let mut fail false)
-        (let mut err-msg "")
-        (let mut err-pos -1)
-        (while true
+      (let mut members (empty-members))
+      (let done
+        (loop
           (set p (skip-ws src p len-src))
-          (if (or (>= p len-src) (!= (byte-at src p) 34)) ; '"'
-            (do
-              (set fail true)
-              (set err-msg "expected string key in object")
-              (set err-pos p)
-              (break))
+          (if (or (>= p len-src) (!= (byte-at src p) byte-quote))
+            (break (ScanEnd:Failed "expected string key in object" p))
             (match (parse-string src p len-src)
+              ((StrResult:StrErr err ep) (break (ScanEnd:Failed err ep)))
               ((StrResult:StrOk key next-p)
                 (do
                   (set p (skip-ws src next-p len-src))
-                  (if (or (>= p len-src) (!= (byte-at src p) 58)) ; ':'
-                    (do
-                      (set fail true)
-                      (set err-msg "expected ':' after key in object")
-                      (set err-pos p)
-                      (break))
+                  (if (or (>= p len-src) (!= (byte-at src p) byte-colon))
+                    (break (ScanEnd:Failed "expected ':' after key in object" p))
                     (do
                       (set p (+ p 1))
                       (match (parse-value src p len-src)
+                        ((ValueResult:ValErr err ep) (break (ScanEnd:Failed err ep)))
                         ((ValueResult:ValOk val val-p)
                           (do
                             (push (&mut members) (JsonMember :key key :value val))
                             (set p (skip-ws src val-p len-src))
                             (if (>= p len-src)
-                              (do
-                                (set fail true)
-                                (set err-msg "unterminated object literal")
-                                (set err-pos p)
-                                (break))
-                              (do
-                                (let b (byte-at src p))
-                                (if (= b 125) ; '}'
+                              (break (ScanEnd:Failed "unterminated object literal" p))
+                              (let b (byte-at src p))
+                              (if (= b byte-rbrace)
+                                (do
+                                  (set p (+ p 1))
+                                  (break (ScanEnd:Done)))
+                                (if (= b byte-comma)
                                   (do
                                     (set p (+ p 1))
-                                    (break))
-                                  (if (= b 44) ; ','
-                                    (do
-                                      (set p (+ p 1))
-                                      (set p (skip-ws src p len-src))
-                                      (if (and (< p len-src) (= (byte-at src p) 125))
-                                        (do
-                                          (set fail true)
-                                          (set err-msg "trailing comma in object")
-                                          (set err-pos p)
-                                          (break))
-                                        ()))
-                                    (do
-                                      (set fail true)
-                                      (set err-msg "expected ',' or '}' in object")
-                                      (set err-pos p)
-                                      (break))))))))
-                        ((ValueResult:ValErr err ep)
-                          (do
-                            (set fail true)
-                            (set err-msg err)
-                            (set err-pos ep)
-                            (break))))))))
-              ((StrResult:StrErr err ep)
-                (do
-                  (set fail true)
-                  (set err-msg err)
-                  (set err-pos ep)
-                  (break))))))
-        (if fail
-          (ValueResult:ValErr err-msg err-pos)
-          (ValueResult:ValOk (JsonValue:Obj members) p))))))
+                                    (set p (skip-ws src p len-src))
+                                    (when (and (< p len-src) (= (byte-at src p) byte-rbrace))
+                                      (break (ScanEnd:Failed "trailing comma in object" p))))
+                                  (break (ScanEnd:Failed "expected ',' or '}' in object" p))))))))))))))))
+      (match done
+        ((ScanEnd:Failed err ep) (ValueResult:ValErr err ep))
+        ((ScanEnd:Done) (ValueResult:ValOk (JsonValue:Obj members) p))))))
 
-; --- Main Entry Points ---
+; --- Entry points ---
 
 (fn parse ((src (& String))) -> (Result JsonValue ParseError)
   (let size (len src))
