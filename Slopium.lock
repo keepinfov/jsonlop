@@ -3,14 +3,14 @@ version = 2
 
 [[package]]
 name = "core"
-version = "0.8.5"
+version = "0.13.0"
 source = "toolchain"
-checksum = "69f4dcad4d751810ae066e8516ff910d5240735b4ba81729d58f40f2a9ef8839"
+checksum = "4b7b23d76db0958a1cf226caaaa30bd15b011a86c4dcbfca229eec672f2e1a27"
 dependencies = []
 
 [[package]]
 name = "jsonlop"
-version = "0.1.0"
+version = "0.2.0"
 source = "path+."
 dependencies = [
     "std",
@@ -18,9 +18,9 @@ dependencies = [
 
 [[package]]
 name = "std"
-version = "0.8.5"
+version = "0.13.0"
 source = "toolchain"
-checksum = "3fc9f7d2b4a446a905d9efaa2dc0853f2195477766021255c785cb0d60c852e6"
+checksum = "827c066972373c37b90028e953c5c10cd9d66476469eb91b7dfdbfe69712d86c"
 dependencies = [
     "core",
 ]

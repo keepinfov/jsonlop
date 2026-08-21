@@ -1,6 +1,6 @@
 [package]
 name = "jsonlop"
-version = "0.1.0"
+version = "0.2.0"
 source = "src"
 entry = "src/main.slp"
 
@@ -17,7 +17,7 @@ strip = false
 panic = "message"
 
 [profile.release]
-opt-level = 1
+opt-level = 3
 debug = false
 strip = true
 panic = "message"

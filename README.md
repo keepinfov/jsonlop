@@ -1,6 +1,6 @@
 # jsonlop
 
-High-performance, RFC 8259-compliant JSON parser and serializer written in [Slopium](https://github.com/keepinfov/slopium).
+High-performance, RFC 8259-compliant JSON parser and serializer written in [Slopium](https://github.com/keepinfov/slopium). Requires toolchain 0.13.0 or later.
 
 ## Features
 
@@ -17,6 +17,9 @@ High-performance, RFC 8259-compliant JSON parser and serializer written in [Slop
   - Compact `stringify`.
   - Pretty-printed `stringify-pretty` with customizable indentation.
   - Full escape encoding for quotes, backslashes, and control characters.
+  - Linear-time output: everything is written into one byte buffer and turned
+    into a `String` once, so serializing never goes quadratic in the number of
+    pieces it assembles.
 - **Fluent Tree Builders**: `obj-empty`, `obj-add`, `arr-empty`, `arr-add`.
 - **CLI Utility**: Command-line tool for minifying, formatting, and benchmarking.
 
@@ -27,7 +30,7 @@ Add to your `Slopium.toml`:
 ```toml
 [dependencies]
 std = { toolchain = true }
-jsonlop = { git = "https://github.com/keepinfov/jsonlop.git", tag = "v0.1.0" }
+jsonlop = { git = "https://github.com/keepinfov/jsonlop.git", tag = "v0.2.0" }
 ```
 
 ### Example
@@ -70,7 +73,7 @@ slopium run -- --pretty '{"key": "value", "items": [1, 2]}'
 # Parse and format a file
 slopium run -- --file /path/to/data.json
 
-# Run benchmark
+# Run benchmark (reports elapsed CPU time via clock(3))
 slopium run -- --bench
 ```
 
