@@ -1,62 +1,87 @@
-;; JSON serializer: compact, pretty-printed, and string escaping.
-;;
-;; Everything is written into one byte buffer and turned into a String once,
-;; so serializing is linear in the size of its output instead of quadratic in
-;; the number of pieces it is assembled from.
+;; RFC 8259 JSON serialization over Slopium's linear string builder.
 
-(take std:string byte-at from-bytes from-i64)
-(take std:float from-f64)
-(take json:types JsonValue JsonMember)
+(take std:prelude Result)
+(take std:builder Builder new write-str write-byte write-i64 build)
+(take std:float write-f64)
+(take std:string byte-at)
+(take json:types JsonValue JsonMember JsonArray JsonObject)
 
-(export
-  stringify
-  stringify-pretty
-  escape-string)
+(export SerializeError stringify stringify-pretty stringify-checked
+  stringify-pretty-checked)
 
-(const byte-backspace 8)
-(const byte-tab 9)
-(const byte-newline 10)
-(const byte-formfeed 12)
-(const byte-cr 13)
-(const byte-space 32)
-(const byte-quote 34)
-(const byte-comma 44)
-(const byte-colon 58)
-(const byte-lbracket 91)
-(const byte-backslash 92)
-(const byte-rbracket 93)
-(const byte-lbrace 123)
-(const byte-rbrace 125)
+(enum SerializeError
+  NonFiniteNumber
+  InvalidUtf8String)
 
-(fn empty-bytes () -> (List i64)
-  (list))
+(const byte-newline 10 : u8)
+(const byte-space 32 : u8)
+(const byte-quote 34 : u8)
+(const byte-comma 44 : u8)
+(const byte-colon 58 : u8)
+(const byte-lbracket 91 : u8)
+(const byte-backslash 92 : u8)
+(const byte-rbracket 93 : u8)
+(const byte-lbrace 123 : u8)
+(const byte-rbrace 125 : u8)
 
-;; Append every byte of `text` to the buffer.
-(fn push-text ((out (&mut (List i64))) (text (& String))) -> unit
+; --- UTF-8 and string escaping ---
+
+(fn (inline) continuation ((byte i64)) -> bool
+  (and (>= byte 0x80) (<= byte 0xBF)))
+
+(fn utf8-width ((text &String) (index i64) (end i64) (first i64)) -> i64
+  (if (<= first 0x7F)
+    1
+    (if (and (>= first 0xC2) (<= first 0xDF))
+      (if (and (< (+ index 1) end) (continuation (byte-at text (+ index 1)))) 2 -1)
+      (if (and (>= first 0xE0) (<= first 0xEF))
+        (utf8-width-three text index end first)
+        (if (and (>= first 0xF0) (<= first 0xF4))
+          (utf8-width-four text index end first)
+          -1|)
+
+(fn utf8-width-three ((text &String) (index i64) (end i64) (first i64)) -> i64
+  (if (>= (+ index 2) end)
+    -1
+    (let second (byte-at text (+ index 1)))
+    (let third (byte-at text (+ index 2)))
+    (let second-ok
+      (if (= first 0xE0)
+        (and (>= second 0xA0) (<= second 0xBF))
+        (if (= first 0xED)
+          (and (>= second 0x80) (<= second 0x9F))
+          (continuation second))))
+    (if (and second-ok (continuation third)) 3 -1)))
+
+(fn utf8-width-four ((text &String) (index i64) (end i64) (first i64)) -> i64
+  (if (>= (+ index 3) end)
+    -1
+    (let second (byte-at text (+ index 1)))
+    (let third (byte-at text (+ index 2)))
+    (let fourth (byte-at text (+ index 3)))
+    (let second-ok
+      (if (= first 0xF0)
+        (and (>= second 0x90) (<= second 0xBF))
+        (if (= first 0xF4)
+          (and (>= second 0x80) (<= second 0x8F))
+          (continuation second))))
+    (if (and second-ok (continuation third) (continuation fourth)) 4 -1)))
+
+(fn valid-utf8 ((text &String)) -> bool
   (let size (len text))
-  (let mut i 0)
-  (while (< i size)
-    (push out (byte-at text i))
-    (set i (+ i 1))))
+  (let mut index 0)
+  (let mut valid true)
+  (while (< index size)
+    (let width (utf8-width text index size (byte-at text index)))
+    (if (< width 1)
+      (do
+        (set valid false)
+        (break))
+      (set index (+ index width))))
+  valid)
 
-;; Append `text[start..end)` to the buffer.
-(fn push-range ((out (&mut (List i64))) (text (& String)) (start i64) (end i64)) -> unit
-  (let mut i start)
-  (while (< i end)
-    (push out (byte-at text i))
-    (set i (+ i 1))))
-
-;; Turn the buffer into a String with a single allocation.
-(fn buffer-string ((bytes (& (List i64)))) -> String
-  (let view (slice bytes 0 (len bytes)))
-  (from-bytes (& view)))
-
-; --- String escaping ---
-
-;; The letter of the two-byte short escape for `b`, or 0 when `b` either has
-;; no short escape or needs none. The letters are " \ n r t b f.
-(fn (inline) escape-letter ((b i64)) -> i64
-  (match b
+(fn (inline) escape-letter ((byte i64)) -> i64
+  (match byte
     (34 34)
     (92 92)
     (8 98)
@@ -66,154 +91,238 @@
     (9 116)
     (_ 0)))
 
-;; Write `text` as a quoted JSON string, escaping what RFC 8259 requires:
-;; quote, backslash, and every control byte, the seven named ones as short
-;; escapes and the rest as \u00XX.
-(fn write-escaped ((out (&mut (List i64))) (text (& String))) -> unit
-  (push out byte-quote)
+(fn write-replacement ((out &mut Builder)) -> unit
+  (write-byte out (as u8 0xEF))
+  (write-byte out (as u8 0xBF))
+  (write-byte out (as u8 0xBD)))
+
+(fn write-control ((out &mut Builder) (byte i64)) -> unit
+  (let glyphs "0123456789abcdef")
+  (write-byte out byte-backslash)
+  (write-byte out (as u8 117))
+  (write-byte out (as u8 48))
+  (write-byte out (as u8 48))
+  (write-byte out (as u8 (byte-at &glyphs (shr byte 4))))
+  (write-byte out (as u8 (byte-at &glyphs (bit-and byte 15|)
+
+(fn write-utf8-sequence ((out &mut Builder) (text &String) (index i64) (width i64))
+  -> unit
+  (let mut offset 0)
+  (while (< offset width)
+    (write-byte out (as u8 (byte-at text (+ index offset))))
+    (set offset (+ offset 1|)
+
+;; Lossy serialization replaces malformed UTF-8 with U+FFFD. Checked entry
+;; points validate first and therefore never take that branch.
+(fn write-escaped ((out &mut Builder) (text &String)) -> unit
+  (write-byte out byte-quote)
   (let size (len text))
   (let mut index 0)
-  (let mut segment-start 0)
   (while (< index size)
-    (let b (byte-at text index))
-    (let letter (escape-letter b))
-    (if (!= letter 0)
+    (let byte (byte-at text index))
+    (if (<= byte 0x7F)
       (do
-        (push-range out text segment-start index)
-        (push out byte-backslash)
-        (push out letter)
-        (set segment-start (+ index 1)))
-      (when (< b byte-space)
-        (do
-          (push-range out text segment-start index)
-          (push out byte-backslash)
-          (push out 117)
-          (push out 48)
-          (push out 48)
-          (let glyphs "0123456789abcdef")
-          (push out (byte-at (& glyphs) (shr b 4)))
-          (push out (byte-at (& glyphs) (bit-and b 15)))
-          (set segment-start (+ index 1)))))
-    (set index (+ index 1)))
-  (push-range out text segment-start size)
-  (push out byte-quote))
+        (let letter (escape-letter byte))
+        (if (!= letter 0)
+          (do
+            (write-byte out byte-backslash)
+            (write-byte out (as u8 letter)))
+          (if (< byte 32) (write-control out byte) (write-byte out (as u8 byte))))
+        (set index (+ index 1)))
+      (do
+        (let width (utf8-width text index size byte))
+        (if (< width 1)
+          (do
+            (write-replacement out)
+            (set index (+ index 1)))
+          (do
+            (write-utf8-sequence out text index width)
+            (set index (+ index width)))))))
+  (write-byte out byte-quote))
 
-;; Escape `text` into a fresh quoted JSON string.
-(fn escape-string ((text (& String))) -> String
-  (let mut out (empty-bytes))
-  (write-escaped (&mut out) text)
-  (buffer-string (& out)))
+; --- Validation shared by checked entry points ---
+
+(fn (inline) finite-float ((value f64)) -> bool
+  (= (- value value) 0.0))
+
+(fn validate-value ((value &JsonValue)) -> (Result unit SerializeError)
+  (match value
+    ((JsonValue:Null) (Result:Ok ()))
+    ((JsonValue:Bool _) (Result:Ok ()))
+    ((JsonValue:Int _) (Result:Ok ()))
+    ((JsonValue:Float number)
+      (if (finite-float (clone number))
+        (Result:Ok ())
+        (Result:Err (SerializeError:NonFiniteNumber))))
+    ((JsonValue:Str text)
+      (if (valid-utf8 text)
+        (Result:Ok ())
+        (Result:Err (SerializeError:InvalidUtf8String))))
+    ((JsonValue:Arr array) (validate-array array))
+    ((JsonValue:Obj object) (validate-object object|)
+
+(fn validate-array ((array &JsonArray)) -> (Result unit SerializeError)
+  (match array
+    ((JsonArray :items items)
+      (let size (len items))
+      (let mut index 0)
+      (while (< index size)
+        (try (validate-value (get-ref items index)))
+        (set index (+ index 1)))
+      (Result:Ok (|)
+
+(fn validate-object ((object &JsonObject)) -> (Result unit SerializeError)
+  (match object
+    ((JsonObject :members members)
+      (let size (len members))
+      (let mut index 0)
+      (while (< index size)
+        (match (get-ref members index)
+          ((JsonMember :key key :value value)
+            (when (not (valid-utf8 key))
+              (try (return-invalid-utf8)))
+            (try (validate-value value))))
+        (set index (+ index 1)))
+      (Result:Ok (|)
+
+;; A helper whose `try`-compatible return leaves validation immediately.
+(fn return-invalid-utf8 () -> (Result unit SerializeError)
+  (Result:Err (SerializeError:InvalidUtf8String)))
 
 ; --- Compact writer ---
 
-(fn write-value ((out (&mut (List i64))) (val (& JsonValue))) -> unit
-  (match val
-    ((JsonValue:Null) (push-text out (& "null")))
-    ((JsonValue:Bool b)
-      (if (clone b) (push-text out (& "true")) (push-text out (& "false"))))
-    ((JsonValue:Int n)
-      (let digits (from-i64 (clone n)))
-      (push-text out (& digits)))
-    ((JsonValue:Float f)
-      (let digits (from-f64 (clone f)))
-      (push-text out (& digits)))
-    ((JsonValue:Str s) (write-escaped out s))
-    ((JsonValue:Arr items)
-      (do
-        (push out byte-lbracket)
-        (let size (len items))
-        (let mut index 0)
-        (while (< index size)
-          (when (> index 0) (push out byte-comma))
-          (write-value out (get-ref items index))
-          (set index (+ index 1)))
-        (push out byte-rbracket)))
-    ((JsonValue:Obj members)
-      (do
-        (push out byte-lbrace)
-        (let size (len members))
-        (let mut index 0)
-        (while (< index size)
-          (when (> index 0) (push out byte-comma))
-          (let member (get-ref members index))
-          (match member
-            ((JsonMember :key k :value v)
-              (do
-                (write-escaped out k)
-                (push out byte-colon)
-                (write-value out v))))
-          (set index (+ index 1)))
-        (push out byte-rbrace)))))
+(fn write-value ((out &mut Builder) (value &JsonValue)) -> unit
+  (match value
+    ((JsonValue:Null) (write-str out &"null"))
+    ((JsonValue:Bool inner)
+      (if (clone inner) (write-str out &"true") (write-str out &"false")))
+    ((JsonValue:Int inner) (write-i64 out (clone inner)))
+    ((JsonValue:Float inner)
+      (if (finite-float (clone inner))
+        (write-f64 out (clone inner))
+        (write-str out &"null")))
+    ((JsonValue:Str text) (write-escaped out text))
+    ((JsonValue:Arr array) (write-array out array))
+    ((JsonValue:Obj object) (write-object out object|)
 
-;; Serialize `val` to compact JSON on one line.
-(fn stringify ((val (& JsonValue))) -> String
-  (let mut out (empty-bytes))
-  (write-value (&mut out) val)
-  (buffer-string (& out)))
+(fn write-array ((out &mut Builder) (array &JsonArray)) -> unit
+  (match array
+    ((JsonArray :items items)
+      (write-byte out byte-lbracket)
+      (let size (len items))
+      (let mut index 0)
+      (while (< index size)
+        (when (> index 0)
+          (write-byte out byte-comma))
+        (write-value out (get-ref items index))
+        (set index (+ index 1)))
+      (write-byte out byte-rbracket|)
 
-; --- Pretty-printed writer ---
+(fn write-object ((out &mut Builder) (object &JsonObject)) -> unit
+  (match object
+    ((JsonObject :members members)
+      (write-byte out byte-lbrace)
+      (let size (len members))
+      (let mut index 0)
+      (while (< index size)
+        (when (> index 0)
+          (write-byte out byte-comma))
+        (match (get-ref members index)
+          ((JsonMember :key key :value value)
+            (write-escaped out key)
+            (write-byte out byte-colon)
+            (write-value out value)))
+        (set index (+ index 1)))
+      (write-byte out byte-rbrace|)
 
-(fn push-indent ((out (&mut (List i64))) (count i64)) -> unit
-  (let mut i 0)
-  (while (< i count)
-    (push out byte-space)
-    (set i (+ i 1))))
+(fn stringify ((value &JsonValue)) -> String
+  (let mut out (new))
+  (write-value &mut out value)
+  (build out))
 
-(fn write-pretty ((out (&mut (List i64))) (val (& JsonValue)) (indent-size i64) (depth i64)) -> unit
-  (match val
-    ((JsonValue:Arr items)
+(fn stringify-checked ((value &JsonValue)) -> (Result String SerializeError)
+  (match (validate-value value)
+    ((Result:Err error) (Result:Err error))
+    ((Result:Ok _) (Result:Ok (stringify value|)
+
+; --- Pretty writer ---
+
+(fn write-indent ((out &mut Builder) (count i64)) -> unit
+  (let mut index 0)
+  (while (< index count)
+    (write-byte out byte-space)
+    (set index (+ index 1|)
+
+(fn write-pretty ((out &mut Builder) (value &JsonValue) (indent-size i64) (depth i64))
+  -> unit
+  (match value
+    ((JsonValue:Arr array) (write-pretty-array out array indent-size depth))
+    ((JsonValue:Obj object) (write-pretty-object out object indent-size depth))
+    (_ (write-value out value|)
+
+(fn write-pretty-array
+  ((out &mut Builder) (array &JsonArray) (indent-size i64) (depth i64))
+  -> unit
+  (match array
+    ((JsonArray :items items)
       (let size (len items))
       (if (= size 0)
-        (push-text out (& "[]"))
+        (write-str out &"[]")
         (do
-          (push out byte-lbracket)
-          (push out byte-newline)
+          (write-byte out byte-lbracket)
+          (write-byte out byte-newline)
           (let inner-indent (* (+ depth 1) indent-size))
           (let outer-indent (* depth indent-size))
           (let mut index 0)
           (while (< index size)
             (when (> index 0)
-              (push out byte-comma)
-              (push out byte-newline))
-            (push-indent out inner-indent)
+              (write-byte out byte-comma)
+              (write-byte out byte-newline))
+            (write-indent out inner-indent)
             (write-pretty out (get-ref items index) indent-size (+ depth 1))
             (set index (+ index 1)))
-          (push out byte-newline)
-          (push-indent out outer-indent)
-          (push out byte-rbracket))))
-    ((JsonValue:Obj members)
+          (write-byte out byte-newline)
+          (write-indent out outer-indent)
+          (write-byte out byte-rbracket|)
+
+(fn write-pretty-object
+  ((out &mut Builder) (object &JsonObject) (indent-size i64) (depth i64))
+  -> unit
+  (match object
+    ((JsonObject :members members)
       (let size (len members))
       (if (= size 0)
-        (push-text out (& "{}"))
+        (write-str out &"{}")
         (do
-          (push out byte-lbrace)
-          (push out byte-newline)
+          (write-byte out byte-lbrace)
+          (write-byte out byte-newline)
           (let inner-indent (* (+ depth 1) indent-size))
           (let outer-indent (* depth indent-size))
           (let mut index 0)
           (while (< index size)
             (when (> index 0)
-              (push out byte-comma)
-              (push out byte-newline))
-            (push-indent out inner-indent)
-            (let member (get-ref members index))
-            (match member
-              ((JsonMember :key k :value v)
-                (do
-                  (write-escaped out k)
-                  (push out byte-colon)
-                  (push out byte-space)
-                  (write-pretty out v indent-size (+ depth 1)))))
+              (write-byte out byte-comma)
+              (write-byte out byte-newline))
+            (write-indent out inner-indent)
+            (match (get-ref members index)
+              ((JsonMember :key key :value value)
+                (write-escaped out key)
+                (write-byte out byte-colon)
+                (write-byte out byte-space)
+                (write-pretty out value indent-size (+ depth 1))))
             (set index (+ index 1)))
-          (push out byte-newline)
-          (push-indent out outer-indent)
-          (push out byte-rbrace))))
-    ; A leaf prints exactly as it does compactly.
-    (_ (write-value out val))))
+          (write-byte out byte-newline)
+          (write-indent out outer-indent)
+          (write-byte out byte-rbrace|)
 
-;; Serialize `val` as indented JSON. `indent-size` below 1 falls back to 2.
-(fn stringify-pretty ((val (& JsonValue)) (indent-size i64)) -> String
+(fn stringify-pretty ((value &JsonValue) (indent-size i64)) -> String
   (let effective-indent (if (< indent-size 1) 2 indent-size))
-  (let mut out (empty-bytes))
-  (write-pretty (&mut out) val effective-indent 0)
-  (buffer-string (& out)))
+  (let mut out (new))
+  (write-pretty &mut out value effective-indent 0)
+  (build out))
+
+(fn stringify-pretty-checked ((value &JsonValue) (indent-size i64))
+  -> (Result String SerializeError)
+  (match (validate-value value)
+    ((Result:Err error) (Result:Err error))
+    ((Result:Ok _) (Result:Ok (stringify-pretty value indent-size|)

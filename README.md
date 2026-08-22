@@ -1,84 +1,145 @@
 # jsonlop
 
-High-performance, RFC 8259-compliant JSON parser and serializer written in [Slopium](https://github.com/keepinfov/slopium). Requires toolchain 0.13.0 or later.
+Fast, RFC 8259 JSON parsing and serialization for
+[Slopium](https://github.com/keepinfov/slopium) 0.15.0 or later.
 
-## Features
+## What it provides
 
-- **Fast Zero-Copy Scanning**: Direct substring fast-path for unescaped string literals without intermediate byte allocations.
-- **Full RFC 8259 Compliance**:
-  - Objects, Arrays, Strings, Numbers (Integers and Floats with exponent / scientific notation `1.5e3`, `-4.2E+2`), Booleans, Null.
-  - Unicode escape sequences (`\uXXXX`), full UTF-8 encoding (1, 2, 3, and 4 bytes), and surrogate pairs (`\uD83D\uDE00`).
-- **Comprehensive AST (`JsonValue`)**:
-  - `Null`, `(Bool bool)`, `(Int i64)`, `(Float f64)`, `(Str String)`, `(Arr (List JsonValue))`, `(Obj (List JsonMember))`.
-  - Type predicates (`is-null`, `is-bool`, `is-int`, `is-float`, `is-number`, `is-str`, `is-arr`, `is-obj`).
-  - Safe accessors (`as-bool`, `as-int`, `as-float`, `as-str`, `get-field`, `get-index`, `arr-len`, `obj-len`).
-  - Recursive structural equality (`json-equals`).
-- **Serializer**:
-  - Compact `stringify`.
-  - Pretty-printed `stringify-pretty` with customizable indentation.
-  - Full escape encoding for quotes, backslashes, and control characters.
-  - Linear-time output: everything is written into one byte buffer and turned
-    into a `String` once, so serializing never goes quadratic in the number of
-    pieces it assembles.
-- **Fluent Tree Builders**: `obj-empty`, `obj-add`, `arr-empty`, `arr-add`.
-- **CLI Utility**: Command-line tool for minifying, formatting, and benchmarking.
+- Strict JSON grammar for objects, arrays, strings, numbers, booleans and null.
+- Integer, fraction and exponent numbers, with finite `f64` range checking.
+- UTF-8 validation, `\uXXXX` decoding and strict UTF-16 surrogate pairs.
+- Typed `JsonArray` and `JsonObject` containers, so array and object builders
+  cannot be mixed accidentally.
+- Compact, pretty, checked and explicitly lossy serialization.
+- Byte offsets plus 1-based line and column information in `ParseError`.
+- Linear output construction through Slopium's `std:builder`.
 
-## Installation / Usage in Slopium
+Parsed objects preserve member order and repeated names, as RFC 8259 permits
+syntactically. `object-insert` rejects repeated names so newly built objects use
+the interoperable unique-name form recommended by the RFC.
 
-Add to your `Slopium.toml`:
+## Install
 
 ```toml
 [dependencies]
 std = { toolchain = true }
-jsonlop = { git = "https://github.com/keepinfov/jsonlop.git", tag = "v0.2.0" }
+jsonlop = { git = "https://github.com/keepinfov/jsonlop.git", tag = "v0.3.0" }
 ```
 
-### Example
+## Parse and inspect
+
+`parse` is the only parsing entry point. It returns the value or a detailed
+`ParseError`; no second API silently discards the error.
 
 ```lisp
-(take jsonlop:lib parse stringify stringify-pretty get-field as-str as-int)
+(take jsonlop:lib JsonValue parse as-object object-get as-string)
 (take std:prelude Result Option)
 (take std:io println)
 
 (fn main () -> i32
-  (let payload "{\"name\":\"Alice\",\"score\":100}")
-  (match (parse (& payload))
-    ((Result:Ok val)
-      (do
-        (let name-field "name")
-        (match (get-field (& val) (& name-field))
-          ((Option:Some nv)
-            (match (as-str (& nv))
-              ((Option:Some s) (println (& s)))
-              ((Option:None) ())))
-          ((Option:None) ()))
-        (let pretty (stringify-pretty (& val) 2))
-        (println (& pretty))
-        0))
-    ((Result:Err err) 1)))
+  (let source "{\"name\":\"Alice\",\"score\":100}")
+  (match (parse &source)
+    ((Result:Err _) 1)
+    ((Result:Ok value)
+      (match (as-object &value)
+        ((Option:None) 1)
+        ((Option:Some object)
+          (match (object-get &object &"name")
+            ((Option:None) 1)
+            ((Option:Some field)
+              (match (as-string &field)
+                ((Option:None) 1)
+                ((Option:Some name)
+                  (println &name)
+                  0|)
 ```
 
-## CLI Usage
+Accessors clone their result because a reference cannot leave the Slopium
+function that created it. Matching directly on the public AST remains available
+when a caller wants to keep a borrow inside one scope.
+
+## Build JSON safely
+
+Arrays append infallibly. Object insertion returns `BuildError:DuplicateKey`
+without changing the object.
+
+```lisp
+(take jsonlop:lib
+  JsonValue BuildError array-new array-push object-new object-insert
+  json-int json-string json-array json-object)
+(take std:prelude Result)
+
+(fn make-document () -> (Result JsonValue BuildError)
+  (let mut scores (array-new))
+  (array-push &mut scores (json-int 100))
+
+  (let mut object (object-new))
+  (try (object-insert &mut object "name" (json-string "Alice")))
+  (try (object-insert &mut object "scores" (json-array scores)))
+  (Result:Ok (json-object object)))
+```
+
+## Serialize
+
+```lisp
+(take jsonlop:lib JsonValue stringify-checked)
+(take std:prelude Result)
+(take std:io println)
+
+(fn print-json ((value &JsonValue)) -> i32
+  (match (stringify-checked value)
+    ((Result:Err _) 1)
+    ((Result:Ok text)
+      (println &text)
+      0)))
+```
+
+`stringify-checked` and `stringify-pretty-checked` return
+`SerializeError:NonFiniteNumber` for `NaN` or infinity and
+`SerializeError:InvalidUtf8String` for malformed string bytes.
+
+The non-checked functions are deliberately lossy but always emit valid JSON:
+they write non-finite floats as `null` and replace malformed UTF-8 with U+FFFD.
+
+## Public model
+
+`JsonValue` has these variants:
+
+```text
+Null
+Bool(bool)
+Int(i64)
+Float(f64)
+Str(String)
+Arr(JsonArray)
+Obj(JsonObject)
+```
+
+The library exports full-word constructors, predicates and accessors such as
+`json-string`, `json-array`, `json-object`, `is-string`, `is-array`,
+`is-object`, `as-string`, `as-array` and `as-object`. Container operations are
+`array-get`, `array-len`, `object-get` and `object-len`.
+
+`json-equals` compares recursively. Array order matters; object member order
+does not. Repeated object members are compared with their full multiplicity.
+
+## CLI
 
 ```sh
-# Run default demo
 slopium run
-
-# Minify JSON string
 slopium run -- --minify '{"key": "value", "items": [1, 2]}'
-
-# Pretty-print JSON string
 slopium run -- --pretty '{"key": "value", "items": [1, 2]}'
-
-# Parse and format a file
 slopium run -- --file /path/to/data.json
-
-# Run benchmark (reports elapsed CPU time via clock(3))
 slopium run -- --bench
 ```
 
-## Running Tests
+The benchmark uses `std:time:monotonic`, not a platform-specific `extern`.
+
+## Verify
 
 ```sh
-slopium test
+slopium fmt --check
+slopium check --frozen
+slopium test --frozen
+slopium test --release --frozen
 ```

@@ -1,37 +1,45 @@
-;; Fluent builders for JSON trees. Every `add` consumes the tree and hands
-;; back the extended one, so builds chain left to right.
+;; Typed builders for JSON arrays and objects.
 
-(take json:types JsonValue JsonMember json-obj json-arr json-member)
+(take std:prelude Result)
+(take std:string equals)
+(take json:types JsonValue JsonMember JsonArray JsonObject json-member)
 
-(export
-  obj-empty
-  obj-add
-  arr-empty
-  arr-add)
+(export BuildError object-new object-insert array-new array-push)
 
-;; An empty object.
-(fn obj-empty () -> JsonValue
-  (json-obj (list)))
+;; A duplicate key refused by the interoperable object builder.
+(enum BuildError
+  (DuplicateKey ((key String|)
 
-;; Append a key-value pair to an object; a non-object answers a fresh empty
-;; one.
-(fn obj-add ((obj JsonValue) (key String) (val JsonValue)) -> JsonValue
-  (match obj
-    ((JsonValue:Obj members)
-      (let mut updated members)
-      (push (&mut updated) (json-member key val))
-      (JsonValue:Obj updated))
-    (_ (obj-empty))))
+(fn object-new () -> JsonObject
+  (JsonObject :members (list)))
 
-;; An empty array.
-(fn arr-empty () -> JsonValue
-  (json-arr (list)))
+;; Insert a member in order, or report the duplicate without changing the
+;; object.
+(fn object-insert ((object &mut JsonObject) (key String) (value JsonValue))
+  -> (Result unit BuildError)
+  (match object
+    ((JsonObject :members members)
+      (if (has-key members &key)
+        (Result:Err (BuildError:DuplicateKey key))
+        (push members (json-member key value))
+        (Result:Ok (|)
 
-;; Append a value to an array; a non-array answers a fresh empty one.
-(fn arr-add ((arr JsonValue) (val JsonValue)) -> JsonValue
-  (match arr
-    ((JsonValue:Arr items)
-      (let mut updated items)
-      (push (&mut updated) val)
-      (JsonValue:Arr updated))
-    (_ (arr-empty))))
+(fn has-key ((members &(List JsonMember)) (key &String)) -> bool
+  (let size (len members))
+  (let mut index 0)
+  (let mut found false)
+  (while (< index size)
+    (match (get-ref members index)
+      ((JsonMember :key held :value _)
+        (when (equals held key)
+          (set found true)
+          (break))))
+    (set index (+ index 1)))
+  found)
+
+(fn array-new () -> JsonArray
+  (JsonArray :items (list)))
+
+(fn array-push ((array &mut JsonArray) (value JsonValue)) -> unit
+  (match array
+    ((JsonArray :items items) (push items value|)

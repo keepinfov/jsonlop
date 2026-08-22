@@ -1,280 +1,247 @@
-;; The JSON data model: the tree type, its accessors, and structural equality.
+;; The JSON data model: the tree type, typed containers, accessors, and
+;; structural equality.
 
 (take std:prelude Option)
 (take std:string equals)
 
-(export
-  JsonValue
-  JsonMember
-  ParseError
-  json-null
-  json-bool
-  json-int
-  json-float
-  json-str
-  json-arr
-  json-obj
-  json-member
-  is-null
-  is-bool
-  is-int
-  is-float
-  is-number
-  is-str
-  is-arr
-  is-obj
-  as-bool
-  as-int
-  as-float
-  as-str
-  get-field
-  get-index
-  arr-len
-  obj-len
-  json-equals)
+(export JsonValue JsonMember JsonArray JsonObject ParseError json-null json-bool
+  json-int json-float json-string json-array json-object json-member is-null is-bool
+  is-int is-float is-number is-string is-array is-object as-bool as-int as-float
+  as-string as-array as-object object-get array-get array-len object-len json-equals)
+
+;; One member in a JSON object. Parsed objects may hold repeated keys because
+;; RFC 8259 accepts them syntactically.
+(struct JsonMember ((key String) (value JsonValue)))
+
+;; A typed JSON array used by both the AST and the public builder.
+(struct JsonArray ((items (List JsonValue|)
+
+;; A typed JSON object used by both the AST and the public builder.
+(struct JsonObject ((members (List JsonMember|)
 
 ;; One JSON value. Numbers keep the shape they were read as: an integer that
 ;; arrived without a fraction or exponent stays an Int.
-(struct JsonMember
-  ((key String)
-    (value JsonValue)))
-
 (enum JsonValue
   Null
   (Bool ((value bool)))
   (Int ((value i64)))
   (Float ((value f64)))
   (Str ((value String)))
-  (Arr ((items (List JsonValue))))
-  (Obj ((members (List JsonMember)))))
+  (Arr ((array JsonArray)))
+  (Obj ((object JsonObject|)
 
 ;; Where parsing stopped and why, with a 1-based line and column.
-(struct ParseError
-  ((message String)
-    (offset i64)
-    (line i64)
-    (column i64)))
+(struct ParseError ((message String) (offset i64) (line i64) (column i64)))
 
 ; --- Constructors ---
 
-;; The JSON null value.
 (fn json-null () -> JsonValue
   (JsonValue:Null))
 
-;; Wrap a bool.
-(fn json-bool ((b bool)) -> JsonValue
-  (JsonValue:Bool b))
+(fn json-bool ((value bool)) -> JsonValue
+  (JsonValue:Bool value))
 
-;; Wrap a 64-bit integer.
-(fn json-int ((n i64)) -> JsonValue
-  (JsonValue:Int n))
+(fn json-int ((value i64)) -> JsonValue
+  (JsonValue:Int value))
 
-;; Wrap a float.
-(fn json-float ((f f64)) -> JsonValue
-  (JsonValue:Float f))
+(fn json-float ((value f64)) -> JsonValue
+  (JsonValue:Float value))
 
-;; Take ownership of a string.
-(fn json-str ((s String)) -> JsonValue
-  (JsonValue:Str s))
+(fn json-string ((value String)) -> JsonValue
+  (JsonValue:Str value))
 
-;; Take ownership of a list of values.
-(fn json-arr ((items (List JsonValue))) -> JsonValue
-  (JsonValue:Arr items))
+(fn json-array ((array JsonArray)) -> JsonValue
+  (JsonValue:Arr array))
 
-;; Take ownership of a list of members.
-(fn json-obj ((members (List JsonMember))) -> JsonValue
-  (JsonValue:Obj members))
+(fn json-object ((object JsonObject)) -> JsonValue
+  (JsonValue:Obj object))
 
-;; Pair a key with a value.
-(fn json-member ((key String) (val JsonValue)) -> JsonMember
-  (JsonMember :key key :value val))
+(fn json-member ((key String) (value JsonValue)) -> JsonMember
+  (JsonMember :key key :value value))
 
 ; --- Type predicates ---
 
-;; Whether the value is null.
-(fn is-null ((v (& JsonValue))) -> bool
-  (match v
+(fn is-null ((value &JsonValue)) -> bool
+  (match value
     ((JsonValue:Null) true)
     (_ false)))
 
-;; Whether the value is a bool.
-(fn is-bool ((v (& JsonValue))) -> bool
-  (match v
+(fn is-bool ((value &JsonValue)) -> bool
+  (match value
     ((JsonValue:Bool _) true)
     (_ false)))
 
-;; Whether the value is an integer.
-(fn is-int ((v (& JsonValue))) -> bool
-  (match v
+(fn is-int ((value &JsonValue)) -> bool
+  (match value
     ((JsonValue:Int _) true)
     (_ false)))
 
-;; Whether the value is a float.
-(fn is-float ((v (& JsonValue))) -> bool
-  (match v
+(fn is-float ((value &JsonValue)) -> bool
+  (match value
     ((JsonValue:Float _) true)
     (_ false)))
 
-;; Whether the value is a number of either kind.
-(fn is-number ((v (& JsonValue))) -> bool
-  (match v
+(fn is-number ((value &JsonValue)) -> bool
+  (match value
     ((JsonValue:Int _) true)
     ((JsonValue:Float _) true)
     (_ false)))
 
-;; Whether the value is a string.
-(fn is-str ((v (& JsonValue))) -> bool
-  (match v
+(fn is-string ((value &JsonValue)) -> bool
+  (match value
     ((JsonValue:Str _) true)
     (_ false)))
 
-;; Whether the value is an array.
-(fn is-arr ((v (& JsonValue))) -> bool
-  (match v
+(fn is-array ((value &JsonValue)) -> bool
+  (match value
     ((JsonValue:Arr _) true)
     (_ false)))
 
-;; Whether the value is an object.
-(fn is-obj ((v (& JsonValue))) -> bool
-  (match v
+(fn is-object ((value &JsonValue)) -> bool
+  (match value
     ((JsonValue:Obj _) true)
     (_ false)))
 
 ; --- Accessors ---
 
-;; The bool inside, or none.
-(fn as-bool ((v (& JsonValue))) -> (Option bool)
-  (match v
-    ((JsonValue:Bool b) (Option:Some (clone b)))
-    (_ (Option:None))))
+;; Scalar and container accessors clone because a reference cannot leave the
+;; function that made it in Slopium's ownership model.
+(fn as-bool ((value &JsonValue)) -> (Option bool)
+  (match value
+    ((JsonValue:Bool inner) (Option:Some (clone inner)))
+    (_ (Option:None|)
 
-;; The integer inside, or none.
-(fn as-int ((v (& JsonValue))) -> (Option i64)
-  (match v
-    ((JsonValue:Int n) (Option:Some (clone n)))
-    (_ (Option:None))))
+(fn as-int ((value &JsonValue)) -> (Option i64)
+  (match value
+    ((JsonValue:Int inner) (Option:Some (clone inner)))
+    (_ (Option:None|)
 
-;; The float inside, or none.
-(fn as-float ((v (& JsonValue))) -> (Option f64)
-  (match v
-    ((JsonValue:Float f) (Option:Some (clone f)))
-    (_ (Option:None))))
+(fn as-float ((value &JsonValue)) -> (Option f64)
+  (match value
+    ((JsonValue:Float inner) (Option:Some (clone inner)))
+    (_ (Option:None|)
 
-;; A copy of the string inside, or none.
-(fn as-str ((v (& JsonValue))) -> (Option String)
-  (match v
-    ((JsonValue:Str s) (Option:Some (clone s)))
-    (_ (Option:None))))
+(fn as-string ((value &JsonValue)) -> (Option String)
+  (match value
+    ((JsonValue:Str inner) (Option:Some (clone inner)))
+    (_ (Option:None|)
 
-;; The first member whose key equals `field-name`, cloned, or none. Members
-;; are scanned in order and duplicates answer the first.
-(fn get-field ((v (& JsonValue)) (field-name (& String))) -> (Option JsonValue)
-  (match v
-    ((JsonValue:Obj members)
+(fn as-array ((value &JsonValue)) -> (Option JsonArray)
+  (match value
+    ((JsonValue:Arr inner) (Option:Some (clone inner)))
+    (_ (Option:None|)
+
+(fn as-object ((value &JsonValue)) -> (Option JsonObject)
+  (match value
+    ((JsonValue:Obj inner) (Option:Some (clone inner)))
+    (_ (Option:None|)
+
+;; The first member whose key equals `field-name`, cloned, or none. Parsed
+;; duplicate keys are scanned in source order.
+(fn object-get ((object &JsonObject) (field-name &String)) -> (Option JsonValue)
+  (match object
+    ((JsonObject :members members)
       (let size (len members))
       (let mut index 0)
       (loop
         (if (>= index size)
           (break (Option:None))
-          (let member (get-ref members index))
-          (match member
-            ((JsonMember :key k :value val)
-              (if (equals k field-name)
-                (break (Option:Some (clone val)))
-                (set index (+ index 1))))))))
-    (_ (Option:None))))
+          (match (get-ref members index)
+            ((JsonMember :key key :value value)
+              (if (equals key field-name)
+                (break (Option:Some (clone value)))
+                (set index (+ index 1|)
 
-;; The element at `idx`, cloned, or none when out of range.
-(fn get-index ((v (& JsonValue)) (idx i64)) -> (Option JsonValue)
-  (match v
-    ((JsonValue:Arr items)
-      (if (and (>= idx 0) (< idx (len items)))
-        (Option:Some (clone (get-ref items idx)))
-        (Option:None)))
-    (_ (Option:None))))
+(fn array-get ((array &JsonArray) (index i64)) -> (Option JsonValue)
+  (match array
+    ((JsonArray :items items)
+      (if (and (>= index 0) (< index (len items)))
+        (Option:Some (clone (get-ref items index)))
+        (Option:None|)
 
-;; The length of the array, or 0 for anything else.
-(fn arr-len ((v (& JsonValue))) -> i64
-  (match v
-    ((JsonValue:Arr items) (len items))
-    (_ 0)))
+(fn array-len ((array &JsonArray)) -> i64
+  (match array
+    ((JsonArray :items items) (len items|)
 
-;; The number of members, or 0 for anything else.
-(fn obj-len ((v (& JsonValue))) -> i64
-  (match v
-    ((JsonValue:Obj members) (len members))
-    (_ 0)))
+(fn object-len ((object &JsonObject)) -> i64
+  (match object
+    ((JsonObject :members members) (len members|)
 
 ; --- Structural equality ---
 
-;; Whether two values are equal: same type, same contents, member order of
-;; objects not mattering and duplicate keys compared in place.
-(fn json-equals ((left (& JsonValue)) (right (& JsonValue))) -> bool
+;; Values compare recursively. Object order does not matter; duplicate
+;; key/value pairs compare by multiplicity.
+(fn json-equals ((left &JsonValue) (right &JsonValue)) -> bool
   (match left
     ((JsonValue:Null) (is-null right))
-    ((JsonValue:Bool lb)
+    ((JsonValue:Bool left-value)
       (match right
-        ((JsonValue:Bool rb) (= (clone lb) (clone rb)))
+        ((JsonValue:Bool right-value) (= (clone left-value) (clone right-value)))
         (_ false)))
-    ((JsonValue:Int li)
+    ((JsonValue:Int left-value)
       (match right
-        ((JsonValue:Int ri) (= (clone li) (clone ri)))
+        ((JsonValue:Int right-value) (= (clone left-value) (clone right-value)))
         (_ false)))
-    ((JsonValue:Float lf)
+    ((JsonValue:Float left-value)
       (match right
-        ((JsonValue:Float rf) (= (clone lf) (clone rf)))
+        ((JsonValue:Float right-value) (= (clone left-value) (clone right-value)))
         (_ false)))
-    ((JsonValue:Str ls)
+    ((JsonValue:Str left-value)
       (match right
-        ((JsonValue:Str rs) (equals ls rs))
+        ((JsonValue:Str right-value) (equals left-value right-value))
         (_ false)))
-    ((JsonValue:Arr la)
+    ((JsonValue:Arr left-array)
       (match right
-        ((JsonValue:Arr ra) (arrays-equal la ra))
+        ((JsonValue:Arr right-array) (arrays-equal left-array right-array))
         (_ false)))
-    ((JsonValue:Obj lo)
+    ((JsonValue:Obj left-object)
       (match right
-        ((JsonValue:Obj ro) (objects-equal lo ro))
-        (_ false)))))
+        ((JsonValue:Obj right-object) (objects-equal left-object right-object))
+        (_ false|)
 
-(fn arrays-equal ((la (& (List JsonValue))) (ra (& (List JsonValue)))) -> bool
-  (let size (len la))
-  (if (!= size (len ra))
-    false
-    (let mut index 0)
-    (loop
-      (if (>= index size)
-        (break true)
-        (if (json-equals (get-ref la index) (get-ref ra index))
-          (set index (+ index 1))
-          (break false))))))
+(fn arrays-equal ((left &JsonArray) (right &JsonArray)) -> bool
+  (match left
+    ((JsonArray :items left-items)
+      (match right
+        ((JsonArray :items right-items)
+          (let size (len left-items))
+          (if (!= size (len right-items))
+            false
+            (let mut index 0)
+            (loop
+              (if (>= index size)
+                (break true)
+                (if (json-equals (get-ref left-items index) (get-ref right-items index))
+                  (set index (+ index 1))
+                  (break false|)
 
-;; Whether every left member has a right counterpart under the same key with
-;; an equal value.
-(fn objects-equal ((lo (& (List JsonMember))) (ro (& (List JsonMember)))) -> bool
-  (let size (len lo))
-  (if (!= size (len ro))
-    false
-    (let mut index 0)
-    (loop
-      (if (>= index size)
-        (break true)
-        (let lm (get-ref lo index))
-        (match lm
-          ((JsonMember :key lk :value lv)
-            (if (member-matches ro lk lv)
-              (set index (+ index 1))
-              (break false))))))))
+(fn objects-equal ((left &JsonObject) (right &JsonObject)) -> bool
+  (match left
+    ((JsonObject :members left-members)
+      (match right
+        ((JsonObject :members right-members)
+          (let size (len left-members))
+          (if (!= size (len right-members))
+            false
+            (let mut index 0)
+            (loop
+              (if (>= index size)
+                (break true)
+                (match (get-ref left-members index)
+                  ((JsonMember :key key :value value)
+                    (if (= (member-count left-members key value)
+                          (member-count right-members key value))
+                      (set index (+ index 1))
+                      (break false|)
 
-(fn member-matches ((ro (& (List JsonMember))) (lk (& String)) (lv (& JsonValue))) -> bool
-  (let size (len ro))
+(fn member-count ((members &(List JsonMember)) (key &String) (value &JsonValue)) -> i64
+  (let size (len members))
   (let mut index 0)
-  (loop
-    (if (>= index size)
-      (break false)
-      (let rm (get-ref ro index))
-      (match rm
-        ((JsonMember :key rk :value rv)
-          (if (equals rk lk)
-            (break (json-equals lv rv))
-            (set index (+ index 1))))))))
+  (let mut count 0)
+  (while (< index size)
+    (match (get-ref members index)
+      ((JsonMember :key held-key :value held-value)
+        (when (and (equals held-key key) (json-equals held-value value))
+          (set count (+ count 1)))))
+    (set index (+ index 1)))
+  count)
