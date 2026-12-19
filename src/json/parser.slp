@@ -330,53 +330,155 @@
     (set index (+ index 1)))
   zero)
 
-;; `std:float:to-f64` reads plain decimals. JSON exponent notation is moved
-;; into that form here, with an explicit range bound before allocating zeros.
-(fn normalize-exponent ((mantissa &String) (exponent i64)) -> (Option f64)
-  (if (> exponent 400)
-    (if (mantissa-is-zero mantissa) (Option:Some 0.0) (Option:None))
-    (if (< exponent -400)
-      (Option:Some 0.0)
-      (let size (len mantissa))
-      (let negative (if (= size 0) false (= (byte-at mantissa 0) byte-minus)))
-      (let digits-start (if negative 1 0))
-      (let mut point -1)
-      (let mut index digits-start)
-      (while (< index size)
-        (when (= (byte-at mantissa index) byte-dot)
-          (set point index)
-          (break))
+(fn mantissa-is-negative ((mantissa &String)) -> bool
+  (and (> (len mantissa) 0) (= (byte-at mantissa 0) byte-minus)))
+
+(fn signed-zero ((negative bool)) -> f64
+  (if negative -0.0 0.0))
+
+;; Where the mantissa's digits sit: `int-size` counts digits before the point,
+;; `first-index` and `last-index` are digit-sequence positions of the first and
+;; last non-zero digit, and the two character positions bound the same run in
+;; the source so it can be sliced without materializing the whole digit string.
+(struct MantissaInfo
+  ((negative bool)
+    (int-size i64)
+    (first-index i64)
+    (last-index i64)
+    (first-char i64)
+    (last-char i64)))
+
+(fn scan-mantissa ((mantissa &String)) -> MantissaInfo
+  (let size (len mantissa))
+  (let negative (mantissa-is-negative mantissa))
+  (let mut index (if negative 1 0))
+  (let mut digit-index 0)
+  (let mut int-size -1)
+  (let mut first-index -1)
+  (let mut last-index -1)
+  (let mut first-char -1)
+  (let mut last-char -1)
+  (while (< index size)
+    (let byte (byte-at mantissa index))
+    (if (= byte byte-dot)
+      (do
+        (set int-size digit-index)
         (set index (+ index 1)))
-      (let fraction-size (if (= point -1) 0 (- (- size point) 1)))
-      (let digits
-        (if (= point -1)
-          (substring mantissa digits-start size)
-          (let integer-part (substring mantissa digits-start point))
-          (let fraction-part (substring mantissa (+ point 1) size))
-          (concat &integer-part &fraction-part)))
-      (let new-fraction-size (- fraction-size exponent))
-      (let sign (if negative "-" ""))
-      (let digit-count (len &digits))
-      (let normalized
-        (if (<= new-fraction-size 0)
-          (do
-            (let zeros (repeat-zeros (- 0 new-fraction-size)))
-            (let signed (concat &sign &digits))
-            (let extended (concat &signed &zeros))
-            (concat &extended &".0"))
-          (if (> digit-count new-fraction-size)
-            (do
-              (let split (- digit-count new-fraction-size))
-              (let integer-part (substring &digits 0 split))
-              (let fraction-part (substring &digits split digit-count))
-              (let signed (concat &sign &integer-part))
-              (let dotted (concat &"." &fraction-part))
-              (concat &signed &dotted))
-            (let zeros (repeat-zeros (- new-fraction-size digit-count)))
-            (let prefix (concat &sign &"0."))
-            (let padded (concat &prefix &zeros))
-            (concat &padded &digits))))
-      (to-f64 &normalized|)
+      (do
+        (when (!= byte 48)
+          (when (< first-index 0)
+            (set first-index digit-index)
+            (set first-char index))
+          (set last-index digit-index)
+          (set last-char index))
+        (set digit-index (+ digit-index 1))
+        (set index (+ index 1)))))
+  (when (< int-size 0)
+    (set int-size digit-index))
+  (MantissaInfo :negative negative
+                :int-size int-size
+                :first-index first-index
+                :last-index last-index
+                :first-char first-char
+                :last-char last-char))
+
+;; A double's rounding midpoints need at most 768 significant decimal digits;
+;; keeping 800 and one non-zero sticky digit decides every rounding exactly.
+(const max-significant-digits 800)
+
+;; Same-sign operands far outside every f64 boundary collapse to this sentinel,
+;; so adding a raw exponent to a digit position can never overflow `i64`.
+(const exponent-content-limit 1000000)
+(const max-finite-scientific 308)
+(const min-subnormal-scientific -324)
+
+(fn bounded-sum ((a i64) (b i64)) -> i64
+  (if (and (>= a 0) (>= b 0))
+    (if (or (> a exponent-content-limit) (> b exponent-content-limit))
+      exponent-content-limit
+      (+ a b))
+    (if (and (<= a 0) (<= b 0))
+      (if (or (< a (- 0 exponent-content-limit)) (< b (- 0 exponent-content-limit)))
+        (- 0 exponent-content-limit)
+        (+ a b))
+      (+ a b|)
+
+(fn take-digits ((mantissa &String) (start i64) (end i64) (limit i64)) -> String
+  (let mut output (new))
+  (let mut index start)
+  (let mut taken 0)
+  (while (and (< index end) (< taken limit))
+    (let byte (byte-at mantissa index))
+    (when (!= byte byte-dot)
+      (write-byte &mut output (as u8 byte))
+      (set taken (+ taken 1)))
+    (set index (+ index 1)))
+  (build output))
+
+;; Turn `digits * 10^(scientific - (len digits - 1))` into plain decimal text
+;; for `std:float:to-f64`. In the accepted range the point sits at most 324
+;; places from the significant digits, so the padding is always small.
+(fn render-normalized ((negative bool) (digits &String) (scientific i64)) -> String
+  (let point (+ scientific 1))
+  (let digit-count (len digits))
+  (let sign (if negative "-" ""))
+  (let body
+    (if (<= point 0)
+      (do
+        (let zeros (repeat-zeros (- 0 point)))
+        (let prefix "0.")
+        (let leading (concat &prefix &zeros))
+        (concat &leading digits))
+      (if (>= point digit-count)
+        (do
+          (let zeros (repeat-zeros (- point digit-count)))
+          (let extended (concat digits &zeros))
+          (concat &extended &".0"))
+        (do
+          (let whole (substring digits 0 point))
+          (let fraction (substring digits point digit-count))
+          (let dotted (concat &"." &fraction))
+          (concat &whole &dotted)))))
+  (concat &sign &body))
+
+;; `std:float:to-f64` reads plain decimals; JSON exponent notation is folded
+;; into an effective base-10 position here. Leading and trailing zero digits are
+;; dropped first, so exponents that cancel huge mantissas never allocate a
+;; matching run of zeros.
+(fn normalize-exponent ((mantissa &String) (exponent i64)) -> (Option f64)
+  (match (scan-mantissa mantissa)
+    ((MantissaInfo :negative negative
+                   :int-size int-size
+                   :first-index first-index
+                   :last-index last-index
+                   :first-char first-char
+                   :last-char last-char)
+      (if (< first-index 0)
+        (Option:Some (signed-zero negative))
+        (do
+          (let position-adjust (- (- int-size 1) first-index))
+          (let scientific (bounded-sum exponent position-adjust))
+          (if (> scientific max-finite-scientific)
+            (Option:None)
+            (if (< scientific min-subnormal-scientific)
+              (Option:Some (signed-zero negative))
+              (do
+                (let significant-count (+ (- last-index first-index) 1))
+                (let digits
+                  (if (> significant-count max-significant-digits)
+                    (do
+                      (let head
+                        (take-digits mantissa first-char (+ last-char 1)
+                          max-significant-digits))
+                      (let sticky "1")
+                      (concat &head &sticky))
+                    (take-digits mantissa first-char (+ last-char 1)
+                      significant-count)))
+                (let normalized (render-normalized negative &digits scientific))
+                (to-f64 &normalized|)
+
+(fn exponent-is-negative ((exponent-text &String)) -> bool
+  (and (> (len exponent-text) 0) (= (byte-at exponent-text 0) byte-minus)))
 
 (fn parse-json-float ((text &String)) -> (Option f64)
   (let size (len text))
@@ -387,7 +489,7 @@
       (set exponent-at index))
     (set index (+ index 1)))
   (if (< exponent-at 0)
-    (to-f64 text)
+    (normalize-exponent text 0)
     (let mantissa (substring text 0 exponent-at))
     (let exponent-start
       (if (and (< (+ exponent-at 1) size) (= (byte-at text (+ exponent-at 1)) 43))
@@ -397,13 +499,18 @@
     (match (to-i64 &exponent-text)
       ((Option:Some exponent) (normalize-exponent &mantissa exponent))
       ((Option:None)
-        (if (and (> (len &exponent-text) 0) (= (byte-at &exponent-text 0) byte-minus))
-          (Option:Some 0.0)
-          (if (mantissa-is-zero &mantissa) (Option:Some 0.0) (Option:None|)
+        ; An exponent too large for `i64` cannot be cancelled by any mantissa
+        ; that could fit in memory: negative underflows, positive overflows
+        ; unless the mantissa itself is zero.
+        (if (exponent-is-negative &exponent-text)
+          (Option:Some (signed-zero (mantissa-is-negative &mantissa)))
+          (if (mantissa-is-zero &mantissa)
+            (Option:Some (signed-zero (mantissa-is-negative &mantissa)))
+            (Option:None|)
 
 (fn finish-float ((text &String) (start i64) (end i64)) -> NumResult
   (match (parse-json-float text)
-    ((Option:None) (NumResult:NumErr "invalid floating-point number" start))
+    ((Option:None) (NumResult:NumErr "number outside finite f64 range" start))
     ((Option:Some value)
       (if (finite-float value)
         (NumResult:NumOk (JsonValue:Float value) end)

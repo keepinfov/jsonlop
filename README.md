@@ -58,6 +58,13 @@ Accessors clone their result because a reference cannot leave the Slopium
 function that created it. Matching directly on the public AST remains available
 when a caller wants to keep a borrow inside one scope.
 
+## Number handling
+
+Decimal exponents are normalized together with the significant mantissa, so
+large exponents cancelled by leading or trailing zeros remain finite. Signed
+zero is preserved for zero mantissas and underflow; true overflow is rejected.
+Regression tests cover exact f64 boundary bits and long-mantissa rounding ties.
+
 ## Build JSON safely
 
 Arrays append infallibly. Object insertion returns `BuildError:DuplicateKey`
