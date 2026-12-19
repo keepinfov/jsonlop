@@ -1210,3 +1210,39 @@
                    &"/18446744073709551615/x"
                    &"int"
                    &"missing"))
+
+(take request-example decode-request response)
+
+(fn request-roundtrips ((source &String)) -> bool
+  (match (parse source)
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (decode-request &value)
+        ((Result:Err _) false)
+        ((Result:Ok request)
+          (match (response &request)
+            ((Result:Err _) false)
+            ((Result:Ok output) (json-equals &value &output|)
+
+(test "request example roundtrips all typed fields"
+  (request-roundtrips &"{\"name\":\"Ada\",\"age\":37,\"active\":true}"))
+
+(test "request example preserves an absent optional field"
+  (request-roundtrips &"{\"name\":\"Ada\",\"age\":37}"))
+
+(test "request example reports both missing required fields"
+  (let input (json-object (object-new)))
+  (match (decode-request &input)
+    ((Result:Ok _) false)
+    ((Result:Err errors)
+      (and (= (len &errors) 2)
+        (and (equal-text &(error-path (get-ref &errors 0)) &"/name")
+             (equal-text &(error-path (get-ref &errors 1)) &"/age"|)
+
+(test "request example rejects every mistyped independent field"
+  (match (parse &"{\"name\":false,\"age\":\"37\",\"active\":null}")
+    ((Result:Err _) false)
+    ((Result:Ok input)
+      (match (decode-request &input)
+        ((Result:Ok _) false)
+        ((Result:Err errors) (= (len &errors) 3|)

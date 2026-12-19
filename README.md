@@ -223,3 +223,27 @@ when errors are empty **and** the candidate is `Some`; any recorded error
 rejects even a supplied candidate. `None` with no recorded errors is an empty
 error-list failure, never an accepted partial value. These helpers do not impose
 a schema, invent defaults or replace application-level domain checks.
+
+### Request/response example
+
+[`src/request-example.slp`](src/request-example.slp) is a compiled, tested example
+using only the public `lib` surface: it decodes `name: String`, `age: i64` and
+an optional `active: bool`, reports every independent field failure, and builds
+a response through the existing duplicate-checking object builder. It does not
+perform domain validation such as age ranges; that belongs to the application.
+The optional value stays optional in the request and is omitted from the response
+when absent. No macro, schema generator or compiler-specific handler syntax is
+needed. The example module is not a new schema framework or stable application
+model API.
+
+The extraction step is ordinary library code:
+
+```slopium
+(let mut errors (list) : (List DecodeError))
+(let name (collect &mut errors (required-string value &"name")))
+(let age (collect &mut errors (required-int value &"age")))
+(let active (collect &mut errors (optional-bool value &"active")))
+```
+
+Match these owned `Option` values to build a candidate, then call
+`validated(errors, candidate)`; the linked example includes the complete code.

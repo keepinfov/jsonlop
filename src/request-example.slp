@@ -1,0 +1,39 @@
+;; A small application-level decode/response example, not a schema system.
+(take std:prelude Option Result)
+(take lib JsonValue DecodeError BuildError required-string required-int optional-bool
+  collect validated object-new object-insert json-object json-string json-int json-bool)
+
+(export Request decode-request response)
+
+(struct Request ((name String) (age i64) (active (Option bool|)
+
+(fn decode-request ((value &JsonValue)) -> (Result Request (List DecodeError))
+  (let mut errors (list) : (List DecodeError))
+  (let name (collect &mut errors (required-string value &"name")))
+  (let age (collect &mut errors (required-int value &"age")))
+  (let active (collect &mut errors (optional-bool value &"active")))
+  (let candidate
+    (match name
+      ((Option:None) (Option:None))
+      ((Option:Some name)
+        (match age
+          ((Option:None) (Option:None))
+          ((Option:Some age)
+            (match active
+              ((Option:None) (Option:None))
+              ((Option:Some active)
+                (Option:Some (Request :name name :age age :active active))))))))
+    : (Option Request))
+  (validated errors candidate))
+
+(fn response ((request &Request)) -> (Result JsonValue BuildError)
+  (match request
+    ((Request :name name :age age :active active)
+      (let mut output (object-new))
+      (try (object-insert &mut output "name" (json-string (clone name))))
+      (try (object-insert &mut output "age" (json-int (clone age))))
+      (match active
+        ((Option:None) ())
+        ((Option:Some flag)
+          (try (object-insert &mut output "active" (json-bool (clone flag))))))
+      (Result:Ok (json-object output|)
