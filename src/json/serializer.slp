@@ -4,14 +4,17 @@
 (take std:builder Builder new write-str write-byte write-i64 build)
 (take std:float write-f64)
 (take std:string byte-at)
-(take json:types JsonValue JsonMember JsonArray JsonObject)
+(take json:types JsonValue JsonMember JsonArray JsonObject Limits default-limits
+  limits-max-depth)
 
 (export SerializeError stringify stringify-pretty stringify-checked
-  stringify-pretty-checked)
+  stringify-pretty-checked stringify-checked-with-limits
+  stringify-pretty-checked-with-limits)
 
 (enum SerializeError
   NonFiniteNumber
-  InvalidUtf8String)
+  InvalidUtf8String
+  DepthLimitExceeded)
 
 (const byte-newline 10 : u8)
 (const byte-space 32 : u8)
@@ -145,7 +148,11 @@
 (fn (inline) finite-float ((value f64)) -> bool
   (= (- value value) 0.0))
 
-(fn validate-value ((value &JsonValue)) -> (Result unit SerializeError)
+;; `depth` is the number of containers already enclosing `value`. Checking
+;; `depth >= max-depth` before entering one more container also keeps the next
+;; increment from overflowing.
+(fn validate-at ((value &JsonValue) (depth i64) (max-depth i64))
+  -> (Result unit SerializeError)
   (match value
     ((JsonValue:Null) (Result:Ok ()))
     ((JsonValue:Bool _) (Result:Ok ()))
@@ -158,20 +165,28 @@
       (if (valid-utf8 text)
         (Result:Ok ())
         (Result:Err (SerializeError:InvalidUtf8String))))
-    ((JsonValue:Arr array) (validate-array array))
-    ((JsonValue:Obj object) (validate-object object|)
+    ((JsonValue:Arr array)
+      (if (>= depth max-depth)
+        (Result:Err (SerializeError:DepthLimitExceeded))
+        (validate-array array (+ depth 1) max-depth)))
+    ((JsonValue:Obj object)
+      (if (>= depth max-depth)
+        (Result:Err (SerializeError:DepthLimitExceeded))
+        (validate-object object (+ depth 1) max-depth|)
 
-(fn validate-array ((array &JsonArray)) -> (Result unit SerializeError)
+(fn validate-array ((array &JsonArray) (child-depth i64) (max-depth i64))
+  -> (Result unit SerializeError)
   (match array
     ((JsonArray :items items)
       (let size (len items))
       (let mut index 0)
       (while (< index size)
-        (try (validate-value (get-ref items index)))
+        (try (validate-at (get-ref items index) child-depth max-depth))
         (set index (+ index 1)))
       (Result:Ok (|)
 
-(fn validate-object ((object &JsonObject)) -> (Result unit SerializeError)
+(fn validate-object ((object &JsonObject) (child-depth i64) (max-depth i64))
+  -> (Result unit SerializeError)
   (match object
     ((JsonObject :members members)
       (let size (len members))
@@ -181,13 +196,17 @@
           ((JsonMember :key key :value value)
             (when (not (valid-utf8 key))
               (try (return-invalid-utf8)))
-            (try (validate-value value))))
+            (try (validate-at value child-depth max-depth))))
         (set index (+ index 1)))
       (Result:Ok (|)
 
 ;; A helper whose `try`-compatible return leaves validation immediately.
 (fn return-invalid-utf8 () -> (Result unit SerializeError)
   (Result:Err (SerializeError:InvalidUtf8String)))
+
+(fn validate-document ((value &JsonValue) (limits &Limits))
+  -> (Result unit SerializeError)
+  (validate-at value 0 (limits-max-depth limits)))
 
 ; --- Compact writer ---
 
@@ -240,10 +259,15 @@
   (write-value &mut out value)
   (build out))
 
-(fn stringify-checked ((value &JsonValue)) -> (Result String SerializeError)
-  (match (validate-value value)
+(fn stringify-checked-with-limits ((value &JsonValue) (limits &Limits))
+  -> (Result String SerializeError)
+  (match (validate-document value limits)
     ((Result:Err error) (Result:Err error))
     ((Result:Ok _) (Result:Ok (stringify value|)
+
+(fn stringify-checked ((value &JsonValue)) -> (Result String SerializeError)
+  (let limits (default-limits))
+  (stringify-checked-with-limits value &limits))
 
 ; --- Pretty writer ---
 
@@ -321,8 +345,14 @@
   (write-pretty &mut out value effective-indent 0)
   (build out))
 
-(fn stringify-pretty-checked ((value &JsonValue) (indent-size i64))
+(fn stringify-pretty-checked-with-limits
+  ((value &JsonValue) (indent-size i64) (limits &Limits))
   -> (Result String SerializeError)
-  (match (validate-value value)
+  (match (validate-document value limits)
     ((Result:Err error) (Result:Err error))
     ((Result:Ok _) (Result:Ok (stringify-pretty value indent-size|)
+
+(fn stringify-pretty-checked ((value &JsonValue) (indent-size i64))
+  -> (Result String SerializeError)
+  (let limits (default-limits))
+  (stringify-pretty-checked-with-limits value indent-size &limits))

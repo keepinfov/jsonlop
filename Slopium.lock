@@ -3,9 +3,9 @@ version = 2
 
 [[package]]
 name = "core"
-version = "0.15.0"
+version = "0.17.0"
 source = "toolchain"
-checksum = "57fa49177e41f510e9ea40f687a96e1b11bf769af04ccd551baf894531538e11"
+checksum = "7b4aae01378ea50a3a2fc12f6253971190fb5ba28307eceb9a14f497f38b2eca"
 dependencies = []
 
 [[package]]
@@ -18,9 +18,9 @@ dependencies = [
 
 [[package]]
 name = "std"
-version = "0.15.0"
+version = "0.17.0"
 source = "toolchain"
-checksum = "08a5f3bf6ce0c2d89902aef0b8a9485fe7768addccb9ddd3bdaae575be44f6e6"
+checksum = "a1ea7048d1ead031a8d45d337f32b6cd662143ad48eeff7efb801e932b80afec"
 dependencies = [
     "core",
 ]

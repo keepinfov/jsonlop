@@ -11,6 +11,7 @@ Fast, RFC 8259 JSON parsing and serialization for
 - Typed `JsonArray` and `JsonObject` containers, so array and object builders
   cannot be mixed accidentally.
 - Compact, pretty, checked and explicitly lossy serialization.
+- Configurable input-size and nesting-depth limits for untrusted input.
 - Byte offsets plus 1-based line and column information in `ParseError`.
 - Linear output construction through Slopium's `std:builder`.
 
@@ -20,6 +21,12 @@ the interoperable unique-name form recommended by the RFC.
 
 ## Install
 
+The tagged dependency below selects the existing `v0.3.0` release. The number
+normalization and configurable limits described in this working tree are
+unreleased; they are not provided by that tag. Use a reviewed, remotely
+available commit containing those changes once it is published, and let
+`Slopium.lock` retain the resolved commit and package checksum.
+
 ```toml
 [dependencies]
 std = { toolchain = true }
@@ -28,8 +35,10 @@ jsonlop = { git = "https://github.com/keepinfov/jsonlop.git", tag = "v0.3.0" }
 
 ## Parse and inspect
 
-`parse` is the only parsing entry point. It returns the value or a detailed
-`ParseError`; no second API silently discards the error.
+`parse` returns the value or a detailed `ParseError`; no second API silently
+discards the error. It applies `default-limits` (16 MiB of input and 128 levels
+of nested containers). `parse-with-limits` accepts an explicit `Limits` value
+when a caller needs different bounds.
 
 ```lisp
 (take jsonlop:lib JsonValue parse as-object object-get as-string)
@@ -57,6 +66,41 @@ jsonlop = { git = "https://github.com/keepinfov/jsonlop.git", tag = "v0.3.0" }
 Accessors clone their result because a reference cannot leave the Slopium
 function that created it. Matching directly on the public AST remains available
 when a caller wants to keep a borrow inside one scope.
+
+## Limits
+
+`Limits` carries two bounds for untrusted input:
+
+- `max-bytes` caps the input length. `parse-with-limits` checks it before
+  scanning and returns a `ParseError` with message
+  `input exceeds maximum byte limit` when `len(src) > max-bytes`.
+- `max-depth` caps how many arrays and objects may nest. A top-level container
+  counts as depth 1, so `max-depth` 0 allows only scalar top-level values.
+  Parsing stops at the first container past the limit with a `ParseError`
+  whose message is `maximum nesting depth exceeded`.
+
+`default-limits` returns 16 MiB (`16777216` bytes) and depth 128. `limits-new`
+builds a custom value, and `limits-max-bytes` / `limits-max-depth` read its
+fields.
+
+```lisp
+(take jsonlop:lib Limits parse-with-limits limits-new)
+(take std:prelude Result)
+
+(fn parse-small () -> i32
+  (let limits (limits-new 4096 32))
+  (let source "[1,2,3]")
+  (match (parse-with-limits &source &limits)
+    ((Result:Ok _) 0)
+    ((Result:Err _) 1)))
+```
+
+## Number handling
+
+Decimal exponents are normalized together with the significant mantissa, so
+large exponents cancelled by leading or trailing zeros remain finite. Signed
+zero is preserved for zero mantissas and underflow; true overflow is rejected.
+Regression tests cover exact f64 boundary bits and long-mantissa rounding ties.
 
 ## Build JSON safely
 
@@ -94,12 +138,18 @@ without changing the object.
       0)))
 ```
 
-`stringify-checked` and `stringify-pretty-checked` return
-`SerializeError:NonFiniteNumber` for `NaN` or infinity and
-`SerializeError:InvalidUtf8String` for malformed string bytes.
+`stringify-checked` and `stringify-pretty-checked` apply `default-limits` and
+return `SerializeError:NonFiniteNumber` for `NaN` or infinity,
+`SerializeError:InvalidUtf8String` for malformed string bytes, and
+`SerializeError:DepthLimitExceeded` when the tree nests deeper than 128
+containers. `stringify-checked-with-limits` and
+`stringify-pretty-checked-with-limits` take an explicit `Limits` and enforce its
+`max-depth`; during serialization `max-bytes` is not used because it bounds
+parse input.
 
-The non-checked functions are deliberately lossy but always emit valid JSON:
-they write non-finite floats as `null` and replace malformed UTF-8 with U+FFFD.
+The non-checked functions are deliberately lossy and do not enforce depth
+limits, but they always emit valid JSON: they write non-finite floats as `null`
+and replace malformed UTF-8 with U+FFFD.
 
 ## Public model
 
