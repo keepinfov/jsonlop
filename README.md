@@ -21,6 +21,12 @@ the interoperable unique-name form recommended by the RFC.
 
 ## Install
 
+The tagged dependency below selects the existing `v0.3.0` release. The number
+normalization and configurable limits described in this working tree are
+unreleased; they are not provided by that tag. Use a reviewed, remotely
+available commit containing those changes once it is published, and let
+`Slopium.lock` retain the resolved commit and package checksum.
+
 ```toml
 [dependencies]
 std = { toolchain = true }
