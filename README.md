@@ -193,3 +193,57 @@ slopium check --frozen
 slopium test --frozen
 slopium test --release --frozen
 ```
+
+## Typed fields (unreleased source API)
+
+`required-bool/int/float/string/array/object` read a named field from a borrowed
+`JsonValue` object and return `Result<T, DecodeError>`. Their `optional-*` siblings
+return `Result<Option<T>, DecodeError>`: only an absent field is `None`. Explicit
+`null`, the wrong type and a non-object root are errors. Float fields require a
+JSON Float, not an Int; there is no string or numeric coercion. Returned strings
+and containers are owned copies, and parsed duplicate fields retain the existing
+first-member policy.
+
+`DecodeError:Missing` records the expected `JsonKind`; `WrongType` also records
+the actual kind. `error-path`, `error-expected` and `error-actual` expose these
+values. Paths are JSON Pointers (`~` becomes `~0`, `/` becomes `~1`); the root is
+`""` and an empty field name is `"/"`. `kind-name` renders kinds for diagnostics.
+These additions are not part of the existing `v0.3.0` tag.
+
+`at-field(result, field)` and `at-index(result, u64-index)` prepend escaped
+context to one failed decode, leaving successes unchanged. Apply inner context
+first: a missing `/name` wrapped by index 2 and field `items` becomes
+`/items/2/name`.
+
+`collect(&mut errors, result)` returns `Some(value)` or appends the error and
+returns `None`. Independent fields are still evaluated after failures; error
+order is extraction order. Build the candidate only when its required values
+are present, then call `validated(errors, candidate)`. It returns a value only
+when errors are empty **and** the candidate is `Some`; any recorded error
+rejects even a supplied candidate. `None` with no recorded errors is an empty
+error-list failure, never an accepted partial value. These helpers do not impose
+a schema, invent defaults or replace application-level domain checks.
+
+### Request/response example
+
+[`src/request-example.slp`](src/request-example.slp) is a compiled, tested example
+using only the public `lib` surface: it decodes `name: String`, `age: i64` and
+an optional `active: bool`, reports every independent field failure, and builds
+a response through the existing duplicate-checking object builder. It does not
+perform domain validation such as age ranges; that belongs to the application.
+The optional value stays optional in the request and is omitted from the response
+when absent. No macro, schema generator or compiler-specific handler syntax is
+needed. The example module is not a new schema framework or stable application
+model API.
+
+The extraction step is ordinary library code:
+
+```slopium
+(let mut errors (list) : (List DecodeError))
+(let name (collect &mut errors (required-string value &"name")))
+(let age (collect &mut errors (required-int value &"age")))
+(let active (collect &mut errors (optional-bool value &"active")))
+```
+
+Match these owned `Option` values to build a candidate, then call
+`validated(errors, candidate)`; the linked example includes the complete code.

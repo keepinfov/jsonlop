@@ -1,0 +1,45 @@
+;; Compose nested paths and accumulate independent failures without accepting a
+;; partially decoded value. Field extraction order is error order.
+
+(take std:prelude Option Result)
+(take std:string concat from-u64)
+(take json:decode DecodeError field-path)
+
+(export at-field at-index collect validated)
+
+(fn prefix-error ((error DecodeError) (prefix &String)) -> DecodeError
+  (match error
+    ((DecodeError:Missing path expected)
+      (DecodeError:Missing (concat prefix &path) expected))
+    ((DecodeError:WrongType path expected actual)
+      (DecodeError:WrongType (concat prefix &path) expected actual|)
+
+(fn at-field (T) ((result (Result T DecodeError)) (field &String))
+  -> (Result T DecodeError)
+  (match result
+    ((Result:Ok value) (Result:Ok value))
+    ((Result:Err error) (Result:Err (prefix-error error &(field-path field|)
+
+(fn at-index (T) ((result (Result T DecodeError)) (index u64)) -> (Result T DecodeError)
+  (match result
+    ((Result:Ok value) (Result:Ok value))
+    ((Result:Err error)
+      (Result:Err (prefix-error error &(concat &"/" &(from-u64 index|)
+
+(fn collect (T) ((errors &mut (List DecodeError)) (result (Result T DecodeError)))
+  -> (Option T)
+  (match result
+    ((Result:Ok value) (Option:Some value))
+    ((Result:Err error)
+      (push errors error)
+      (Option:None|)
+
+;; None always fails, even when the caller supplied no errors. A candidate is
+;; returned only if every independent decode succeeded and a value was built.
+(fn validated (T) ((errors (List DecodeError)) (candidate (Option T)))
+  -> (Result T (List DecodeError))
+  (if (> (len &errors) 0)
+    (Result:Err errors)
+    (match candidate
+      ((Option:Some value) (Result:Ok value))
+      ((Option:None) (Result:Err errors|)
