@@ -1149,3 +1149,64 @@
             (and (is-object &value)
               (equal-text &(stringify &value)
                           &"{\"field\":\"first\",\"field\":3}"|)
+
+(take lib at-field at-index collect validated)
+
+(test "nested field and array contexts compose as JSON Pointers"
+  (let value (json-object (object-new)))
+  (decode-error-is
+    (at-field (at-index (required-string &value &"a/b") (as u64 2)) &"items~")
+    &"/items~0/2/a~1b"
+    &"string"
+    &"missing"))
+
+(test "nested wrong-root errors point at the container"
+  (let value (json-int 1))
+  (decode-error-is (at-field (required-string &value &"name") &"profile")
+                   &"/profile"
+                   &"object"
+                   &"int"))
+
+(test "path context preserves successful owned values"
+  (let input (Result:Ok "owned") : (Result String DecodeError))
+  (match (at-field (at-index input (as u64 0)) &"items")
+    ((Result:Ok value) (equal-text &value &"owned"))
+    (_ false)))
+
+(test "independent field errors accumulate in extraction order"
+  (let value (json-object (object-new)))
+  (let mut errors (list) : (List DecodeError))
+  (let name (collect &mut errors (required-string &value &"name")))
+  (let age (collect &mut errors (required-int &value &"age")))
+  (and (= (len &errors) 2)
+    (and (equal-text &(error-path (get-ref &errors 0)) &"/name")
+         (equal-text &(error-path (get-ref &errors 1)) &"/age"|)
+
+(test "successful collection yields owned data without an error"
+  (let mut errors (list) : (List DecodeError))
+  (let success (Result:Ok "kept") : (Result String DecodeError))
+  (let candidate (collect &mut errors success))
+  (match (validated errors candidate)
+    ((Result:Ok value) (equal-text &value &"kept"))
+    (_ false)))
+
+(test "validation refuses a candidate if any field failed"
+  (let source (json-object (object-new)))
+  (let mut errors (list) : (List DecodeError))
+  (let absent (collect &mut errors (required-int &source &"age")))
+  (match (validated errors (Option:Some "partial"))
+    ((Result:Err reasons) (= (len &reasons) 1))
+    (_ false)))
+
+(test "validation never turns a missing candidate into success"
+  (let candidate (Option:None) : (Option i64))
+  (match (validated (list) candidate)
+    ((Result:Err reasons) (= (len &reasons) 0))
+    (_ false)))
+
+(test "index context accepts the full unsigned index range"
+  (let source (json-object (object-new)))
+  (decode-error-is (at-index (required-int &source &"x") 18446744073709551615)
+                   &"/18446744073709551615/x"
+                   &"int"
+                   &"missing"))

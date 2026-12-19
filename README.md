@@ -209,3 +209,17 @@ the actual kind. `error-path`, `error-expected` and `error-actual` expose these
 values. Paths are JSON Pointers (`~` becomes `~0`, `/` becomes `~1`); the root is
 `""` and an empty field name is `"/"`. `kind-name` renders kinds for diagnostics.
 These additions are not part of the existing `v0.3.0` tag.
+
+`at-field(result, field)` and `at-index(result, u64-index)` prepend escaped
+context to one failed decode, leaving successes unchanged. Apply inner context
+first: a missing `/name` wrapped by index 2 and field `items` becomes
+`/items/2/name`.
+
+`collect(&mut errors, result)` returns `Some(value)` or appends the error and
+returns `None`. Independent fields are still evaluated after failures; error
+order is extraction order. Build the candidate only when its required values
+are present, then call `validated(errors, candidate)`. It returns a value only
+when errors are empty **and** the candidate is `Some`; any recorded error
+rejects even a supplied candidate. `None` with no recorded errors is an empty
+error-list failure, never an accepted partial value. These helpers do not impose
+a schema, invent defaults or replace application-level domain checks.

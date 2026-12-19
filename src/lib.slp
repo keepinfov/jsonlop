@@ -50,3 +50,6 @@
   (json:decode:optional-array :as optional-array)
   (json:decode:required-object :as required-object)
   (json:decode:optional-object :as optional-object))
+
+(export (json:validate:at-field :as at-field) (json:validate:at-index :as at-index)
+  (json:validate:collect :as collect) (json:validate:validated :as validated))
