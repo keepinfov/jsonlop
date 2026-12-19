@@ -193,3 +193,19 @@ slopium check --frozen
 slopium test --frozen
 slopium test --release --frozen
 ```
+
+## Typed fields (unreleased source API)
+
+`required-bool/int/float/string/array/object` read a named field from a borrowed
+`JsonValue` object and return `Result<T, DecodeError>`. Their `optional-*` siblings
+return `Result<Option<T>, DecodeError>`: only an absent field is `None`. Explicit
+`null`, the wrong type and a non-object root are errors. Float fields require a
+JSON Float, not an Int; there is no string or numeric coercion. Returned strings
+and containers are owned copies, and parsed duplicate fields retain the existing
+first-member policy.
+
+`DecodeError:Missing` records the expected `JsonKind`; `WrongType` also records
+the actual kind. `error-path`, `error-expected` and `error-actual` expose these
+values. Paths are JSON Pointers (`~` becomes `~0`, `/` becomes `~1`); the root is
+`""` and an empty field name is `"/"`. `kind-name` renders kinds for diagnostics.
+These additions are not part of the existing `v0.3.0` tag.

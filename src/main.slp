@@ -845,3 +845,307 @@
        (parses-to-bits &above-lower 0x3FF0_0000_0000_0001)
        (parses-to-bits &upper-tie 0x3FF0_0000_0000_0002)
        (parses-to-bits &below 0x3FF0_0000_0000_0001)))
+
+; --- Typed decoding ---
+(take lib DecodeError JsonKind kind-name error-path error-expected error-actual
+  required-bool optional-bool required-int optional-int required-float optional-float
+  required-string optional-string required-array optional-array required-object
+  optional-object)
+
+(fn decode-error-is (T)
+  ((result (Result T DecodeError)) (path &String) (expected &String) (actual &String))
+  -> bool
+  (match result
+    ((Result:Ok _) false)
+    ((Result:Err error)
+      (let actual-name
+        (match (error-actual &error)
+          ((Option:None) "missing")
+          ((Option:Some kind) (kind-name &kind))))
+      (and (equal-text &(error-path &error) path)
+        (and (equal-text &(kind-name &(error-expected &error)) expected)
+             (equal-text &actual-name actual|)
+
+(test "required bool field succeeds"
+  (match (parse &"{\"field\":true}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (required-bool &value &"field")
+        ((Result:Err _) false)
+        ((Result:Ok result) result|)
+
+(test "optional bool field succeeds"
+  (match (parse &"{\"field\":true}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (optional-bool &value &"field")
+        ((Result:Err _) false)
+        ((Result:Ok found)
+          (match found
+            ((Option:None) false)
+            ((Option:Some result) result|)
+
+(test "required bool rejects explicit null"
+  (match (parse &"{\"field\":null}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (required-bool &value &"field") &"/field" &"bool" &"null"|)
+
+(test "optional bool rejects explicit null"
+  (match (parse &"{\"field\":null}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (optional-bool &value &"field") &"/field" &"bool" &"null"|)
+
+(test "bool distinguishes absent optional and required fields"
+  (let value (json-object (object-new)))
+  (and (decode-error-is (required-bool &value &"field") &"/field" &"bool" &"missing")
+    (match (optional-bool &value &"field")
+      ((Result:Ok found)
+        (match found
+          ((Option:None) true)
+          (_ false)))
+      (_ false|)
+
+(test "required int field succeeds"
+  (match (parse &"{\"field\":42}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (required-int &value &"field")
+        ((Result:Err _) false)
+        ((Result:Ok result) (= result 42|)
+
+(test "optional int field succeeds"
+  (match (parse &"{\"field\":42}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (optional-int &value &"field")
+        ((Result:Err _) false)
+        ((Result:Ok found)
+          (match found
+            ((Option:None) false)
+            ((Option:Some result) (= result 42|)
+
+(test "required int rejects explicit null"
+  (match (parse &"{\"field\":null}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (required-int &value &"field") &"/field" &"int" &"null"|)
+
+(test "optional int rejects explicit null"
+  (match (parse &"{\"field\":null}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (optional-int &value &"field") &"/field" &"int" &"null"|)
+
+(test "int distinguishes absent optional and required fields"
+  (let value (json-object (object-new)))
+  (and (decode-error-is (required-int &value &"field") &"/field" &"int" &"missing")
+    (match (optional-int &value &"field")
+      ((Result:Ok found)
+        (match found
+          ((Option:None) true)
+          (_ false)))
+      (_ false|)
+
+(test "required float field succeeds"
+  (match (parse &"{\"field\":1.5}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (required-float &value &"field")
+        ((Result:Err _) false)
+        ((Result:Ok result) (= result 1.5|)
+
+(test "optional float field succeeds"
+  (match (parse &"{\"field\":1.5}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (optional-float &value &"field")
+        ((Result:Err _) false)
+        ((Result:Ok found)
+          (match found
+            ((Option:None) false)
+            ((Option:Some result) (= result 1.5|)
+
+(test "required float rejects explicit null"
+  (match (parse &"{\"field\":null}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (required-float &value &"field") &"/field" &"float" &"null"|)
+
+(test "optional float rejects explicit null"
+  (match (parse &"{\"field\":null}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (optional-float &value &"field") &"/field" &"float" &"null"|)
+
+(test "float distinguishes absent optional and required fields"
+  (let value (json-object (object-new)))
+  (and (decode-error-is (required-float &value &"field") &"/field" &"float" &"missing")
+    (match (optional-float &value &"field")
+      ((Result:Ok found)
+        (match found
+          ((Option:None) true)
+          (_ false)))
+      (_ false|)
+
+(test "required string field succeeds"
+  (match (parse &"{\"field\":\"hello\"}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (required-string &value &"field")
+        ((Result:Err _) false)
+        ((Result:Ok result) (equal-text &result &"hello"|)
+
+(test "optional string field succeeds"
+  (match (parse &"{\"field\":\"hello\"}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (optional-string &value &"field")
+        ((Result:Err _) false)
+        ((Result:Ok found)
+          (match found
+            ((Option:None) false)
+            ((Option:Some result) (equal-text &result &"hello"|)
+
+(test "required string rejects explicit null"
+  (match (parse &"{\"field\":null}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (required-string &value &"field") &"/field" &"string" &"null"|)
+
+(test "optional string rejects explicit null"
+  (match (parse &"{\"field\":null}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (optional-string &value &"field") &"/field" &"string" &"null"|)
+
+(test "string distinguishes absent optional and required fields"
+  (let value (json-object (object-new)))
+  (and
+    (decode-error-is (required-string &value &"field") &"/field" &"string" &"missing")
+    (match (optional-string &value &"field")
+      ((Result:Ok found)
+        (match found
+          ((Option:None) true)
+          (_ false)))
+      (_ false|)
+
+(test "required array field succeeds"
+  (match (parse &"{\"field\":[1,2]}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (required-array &value &"field")
+        ((Result:Err _) false)
+        ((Result:Ok result) (= (array-len &result) 2|)
+
+(test "optional array field succeeds"
+  (match (parse &"{\"field\":[1,2]}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (optional-array &value &"field")
+        ((Result:Err _) false)
+        ((Result:Ok found)
+          (match found
+            ((Option:None) false)
+            ((Option:Some result) (= (array-len &result) 2|)
+
+(test "required array rejects explicit null"
+  (match (parse &"{\"field\":null}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (required-array &value &"field") &"/field" &"array" &"null"|)
+
+(test "optional array rejects explicit null"
+  (match (parse &"{\"field\":null}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (optional-array &value &"field") &"/field" &"array" &"null"|)
+
+(test "array distinguishes absent optional and required fields"
+  (let value (json-object (object-new)))
+  (and (decode-error-is (required-array &value &"field") &"/field" &"array" &"missing")
+    (match (optional-array &value &"field")
+      ((Result:Ok found)
+        (match found
+          ((Option:None) true)
+          (_ false)))
+      (_ false|)
+
+(test "required object field succeeds"
+  (match (parse &"{\"field\":{\"x\":1}}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (required-object &value &"field")
+        ((Result:Err _) false)
+        ((Result:Ok result) (= (object-len &result) 1|)
+
+(test "optional object field succeeds"
+  (match (parse &"{\"field\":{\"x\":1}}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (optional-object &value &"field")
+        ((Result:Err _) false)
+        ((Result:Ok found)
+          (match found
+            ((Option:None) false)
+            ((Option:Some result) (= (object-len &result) 1|)
+
+(test "required object rejects explicit null"
+  (match (parse &"{\"field\":null}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (required-object &value &"field") &"/field" &"object" &"null"|)
+
+(test "optional object rejects explicit null"
+  (match (parse &"{\"field\":null}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (optional-object &value &"field") &"/field" &"object" &"null"|)
+
+(test "object distinguishes absent optional and required fields"
+  (let value (json-object (object-new)))
+  (and
+    (decode-error-is (required-object &value &"field") &"/field" &"object" &"missing")
+    (match (optional-object &value &"field")
+      ((Result:Ok found)
+        (match found
+          ((Option:None) true)
+          (_ false)))
+      (_ false|)
+
+(test "typed field access rejects a non-object root"
+  (let value (json-int 3))
+  (and (decode-error-is (required-string &value &"name") &"" &"object" &"int")
+       (decode-error-is (optional-bool &value &"active") &"" &"object" &"int")))
+
+(test "float fields never coerce integer values"
+  (match (parse &"{\"number\":1}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (required-float &value &"number") &"/number" &"float" &"int"|)
+
+(test "integer fields never coerce float values"
+  (match (parse &"{\"number\":1.0}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (decode-error-is (required-int &value &"number") &"/number" &"int" &"float"|)
+
+(test "field paths escape tilde slash and preserve UTF-8"
+  (let value (json-object (object-new)))
+  (and
+    (decode-error-is (required-string &value &"a~/b") &"/a~0~1b" &"string" &"missing")
+    (and (decode-error-is (required-int &value &"") &"/" &"int" &"missing")
+         (decode-error-is (required-bool &value &"имя") &"/имя" &"bool" &"missing"|)
+
+(test "typed reads preserve the source and first duplicate policy"
+  (match (parse &"{\"field\":\"first\",\"field\":3}")
+    ((Result:Err _) false)
+    ((Result:Ok value)
+      (match (required-string &value &"field")
+        ((Result:Err _) false)
+        ((Result:Ok first)
+          (and (equal-text &first &"first")
+            (and (is-object &value)
+              (equal-text &(stringify &value)
+                          &"{\"field\":\"first\",\"field\":3}"|)

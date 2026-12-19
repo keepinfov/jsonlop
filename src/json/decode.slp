@@ -1,0 +1,158 @@
+;; Typed object fields. Optional means absent, never null or a type mismatch.
+
+(take std:prelude Option Result)
+(take std:string concat byte-at)
+(take std:builder new write-byte write-str build)
+(take json:types JsonValue JsonArray JsonObject object-get as-bool as-int as-float
+  as-string as-array as-object)
+
+(export JsonKind DecodeError kind-of kind-name error-path error-expected error-actual
+  field-path required-bool optional-bool required-int optional-int required-float
+  optional-float required-string optional-string required-array optional-array
+  required-object optional-object)
+
+(enum JsonKind
+  Null
+  Bool
+  Int
+  Float
+  String
+  Array
+  Object)
+
+(enum DecodeError
+  (Missing ((path String) (expected JsonKind)))
+  (WrongType ((path String) (expected JsonKind) (actual JsonKind|)
+
+(fn kind-of ((value &JsonValue)) -> JsonKind
+  (match value
+    ((JsonValue:Null) (JsonKind:Null))
+    ((JsonValue:Bool _) (JsonKind:Bool))
+    ((JsonValue:Int _) (JsonKind:Int))
+    ((JsonValue:Float _) (JsonKind:Float))
+    ((JsonValue:Str _) (JsonKind:String))
+    ((JsonValue:Arr _) (JsonKind:Array))
+    ((JsonValue:Obj _) (JsonKind:Object|)
+
+(fn kind-name ((kind &JsonKind)) -> String
+  (match kind
+    ((JsonKind:Null) "null")
+    ((JsonKind:Bool) "bool")
+    ((JsonKind:Int) "int")
+    ((JsonKind:Float) "float")
+    ((JsonKind:String) "string")
+    ((JsonKind:Array) "array")
+    ((JsonKind:Object) "object")))
+
+(fn error-path ((error &DecodeError)) -> String
+  (match error
+    ((DecodeError:Missing path _) (clone path))
+    ((DecodeError:WrongType path _ _) (clone path|)
+
+(fn error-expected ((error &DecodeError)) -> JsonKind
+  (match error
+    ((DecodeError:Missing _ expected) (clone expected))
+    ((DecodeError:WrongType _ expected _) (clone expected|)
+
+(fn error-actual ((error &DecodeError)) -> (Option JsonKind)
+  (match error
+    ((DecodeError:Missing _ _) (Option:None))
+    ((DecodeError:WrongType _ _ actual) (Option:Some (clone actual|)
+
+;; JSON Pointer escaping is per segment: tilde first, then slash.
+(fn field-path ((field &String)) -> String
+  (let mut output (new))
+  (write-byte &mut output (as u8 47))
+  (let mut index 0)
+  (while (< index (len field))
+    (let byte (byte-at field index))
+    (if (= byte 126)
+      (write-str &mut output &"~0")
+      (if (= byte 47)
+        (write-str &mut output &"~1")
+        (write-byte &mut output (as u8 byte))))
+    (set index (+ index 1)))
+  (build output))
+
+(fn lookup ((root &JsonValue) (field &String))
+  -> (Result (Option JsonValue) DecodeError)
+  (match root
+    ((JsonValue:Obj object) (Result:Ok (object-get object field)))
+    (_ (Result:Err (DecodeError:WrongType "" (JsonKind:Object) (kind-of root|)
+
+(fn optional-field (T)
+  ((root &JsonValue)
+    (field &String)
+    (expected JsonKind)
+    (convert (Fn ((& JsonValue)) (Option T))))
+  -> (Result (Option T) DecodeError)
+  (match (lookup root field)
+    ((Result:Err error) (Result:Err error))
+    ((Result:Ok found)
+      (match found
+        ((Option:None) (Result:Ok (Option:None)))
+        ((Option:Some value)
+          (match (convert &value)
+            ((Option:Some result) (Result:Ok (Option:Some result)))
+            ((Option:None)
+              (Result:Err
+                (DecodeError:WrongType (field-path field)
+                                       expected
+                                       (kind-of &value|)
+
+(fn required-field (T)
+  ((root &JsonValue)
+    (field &String)
+    (expected JsonKind)
+    (convert (Fn ((& JsonValue)) (Option T))))
+  -> (Result T DecodeError)
+  (match (optional-field root field (clone expected) convert)
+    ((Result:Err error) (Result:Err error))
+    ((Result:Ok found)
+      (match found
+        ((Option:Some result) (Result:Ok result))
+        ((Option:None)
+          (Result:Err (DecodeError:Missing (field-path field) expected|)
+
+(fn required-bool ((root &JsonValue) (field &String)) -> (Result bool DecodeError)
+  (required-field root field (JsonKind:Bool) as-bool))
+
+(fn optional-bool ((root &JsonValue) (field &String))
+  -> (Result (Option bool) DecodeError)
+  (optional-field root field (JsonKind:Bool) as-bool))
+
+(fn required-int ((root &JsonValue) (field &String)) -> (Result i64 DecodeError)
+  (required-field root field (JsonKind:Int) as-int))
+
+(fn optional-int ((root &JsonValue) (field &String))
+  -> (Result (Option i64) DecodeError)
+  (optional-field root field (JsonKind:Int) as-int))
+
+(fn required-float ((root &JsonValue) (field &String)) -> (Result f64 DecodeError)
+  (required-field root field (JsonKind:Float) as-float))
+
+(fn optional-float ((root &JsonValue) (field &String))
+  -> (Result (Option f64) DecodeError)
+  (optional-field root field (JsonKind:Float) as-float))
+
+(fn required-string ((root &JsonValue) (field &String)) -> (Result String DecodeError)
+  (required-field root field (JsonKind:String) as-string))
+
+(fn optional-string ((root &JsonValue) (field &String))
+  -> (Result (Option String) DecodeError)
+  (optional-field root field (JsonKind:String) as-string))
+
+(fn required-array ((root &JsonValue) (field &String)) -> (Result JsonArray DecodeError)
+  (required-field root field (JsonKind:Array) as-array))
+
+(fn optional-array ((root &JsonValue) (field &String))
+  -> (Result (Option JsonArray) DecodeError)
+  (optional-field root field (JsonKind:Array) as-array))
+
+(fn required-object ((root &JsonValue) (field &String))
+  -> (Result JsonObject DecodeError)
+  (required-field root field (JsonKind:Object) as-object))
+
+(fn optional-object ((root &JsonValue) (field &String))
+  -> (Result (Option JsonObject) DecodeError)
+  (optional-field root field (JsonKind:Object) as-object))
