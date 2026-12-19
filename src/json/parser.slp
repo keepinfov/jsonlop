@@ -8,9 +8,10 @@
 (take std:string byte-at substring from-bytes concat to-i64)
 (take std:float to-f64)
 (take std:builder new write-byte build)
-(take json:types JsonValue JsonMember JsonArray JsonObject ParseError)
+(take json:types JsonValue JsonMember JsonArray JsonObject ParseError Limits
+  default-limits limits-max-bytes limits-max-depth)
 
-(export parse)
+(export parse parse-with-limits)
 
 ;; The bytes that drive the scanner, named once instead of spelled in digits.
 (const byte-tab 9)
@@ -596,7 +597,8 @@
 
 ; --- Values, arrays, objects ---
 
-(fn parse-value ((src &String) (pos i64) (len-src i64)) -> ValueResult
+(fn parse-value ((src &String) (pos i64) (len-src i64) (depth i64) (max-depth i64))
+  -> ValueResult
   (let p (skip-ws src pos len-src))
   (if (>= p len-src)
     (ValueResult:ValErr "unexpected end of JSON input" p)
@@ -605,8 +607,14 @@
         (match (parse-string src p len-src)
           ((StrResult:StrOk s next-p) (ValueResult:ValOk (JsonValue:Str s) next-p))
           ((StrResult:StrErr err err-p) (ValueResult:ValErr err err-p))))
-      (123 (parse-object src p len-src))
-      (91 (parse-array src p len-src))
+      (123
+        (if (>= depth max-depth)
+          (ValueResult:ValErr "maximum nesting depth exceeded" p)
+          (parse-object src p len-src (+ depth 1) max-depth)))
+      (91
+        (if (>= depth max-depth)
+          (ValueResult:ValErr "maximum nesting depth exceeded" p)
+          (parse-array src p len-src (+ depth 1) max-depth)))
       ((b)
         when
         (or (= b byte-minus) (is-digit b))
@@ -621,7 +629,8 @@
 (fn empty-members () -> (List JsonMember)
   (list))
 
-(fn parse-array ((src &String) (pos i64) (len-src i64)) -> ValueResult
+(fn parse-array ((src &String) (pos i64) (len-src i64) (depth i64) (max-depth i64))
+  -> ValueResult
   (let mut p (skip-ws src (+ pos 1) len-src))
   (if (>= p len-src)
     (ValueResult:ValErr "unterminated array literal" p)
@@ -630,7 +639,7 @@
       (let mut items (empty-values))
       (let done
         (loop
-          (match (parse-value src p len-src)
+          (match (parse-value src p len-src depth max-depth)
             ((ValueResult:ValOk val next-p)
               (do
                 (push &mut items val)
@@ -655,7 +664,8 @@
         ((ScanEnd:Done)
           (ValueResult:ValOk (JsonValue:Arr (JsonArray :items items)) p|)
 
-(fn parse-object ((src &String) (pos i64) (len-src i64)) -> ValueResult
+(fn parse-object ((src &String) (pos i64) (len-src i64) (depth i64) (max-depth i64))
+  -> ValueResult
   (let mut p (skip-ws src (+ pos 1) len-src))
   (if (>= p len-src)
     (ValueResult:ValErr "unterminated object literal" p)
@@ -676,7 +686,7 @@
                     (break (ScanEnd:Failed "expected ':' after key in object" p))
                     (do
                       (set p (+ p 1))
-                      (match (parse-value src p len-src)
+                      (match (parse-value src p len-src depth max-depth)
                         ((ValueResult:ValErr err ep) (break (ScanEnd:Failed err ep)))
                         ((ValueResult:ValOk val val-p)
                           (do
@@ -706,17 +716,25 @@
 
 ; --- Entry points ---
 
-(fn parse ((src &String)) -> (Result JsonValue ParseError)
+(fn parse-with-limits ((src &String) (limits &Limits)) -> (Result JsonValue ParseError)
   (let size (len src))
-  (let p (skip-ws src 0 size))
-  (if (>= p size)
-    (Result:Err (make-error "empty JSON input" src 0 size))
-    (match (parse-value src p size)
-      ((ValueResult:ValOk val end-p)
-        (do
-          (let final-p (skip-ws src end-p size))
-          (if (< final-p size)
-            (Result:Err
-              (make-error "unexpected trailing characters after JSON value" src final-p size))
-            (Result:Ok val))))
-      ((ValueResult:ValErr err ep) (Result:Err (make-error err src ep size|)
+  (let max-bytes (limits-max-bytes limits))
+  (let max-depth (limits-max-depth limits))
+  (if (> size max-bytes)
+    (Result:Err (make-error "input exceeds maximum byte limit" src 0 size))
+    (let p (skip-ws src 0 size))
+    (if (>= p size)
+      (Result:Err (make-error "empty JSON input" src 0 size))
+      (match (parse-value src p size 0 max-depth)
+        ((ValueResult:ValOk val end-p)
+          (do
+            (let final-p (skip-ws src end-p size))
+            (if (< final-p size)
+              (Result:Err
+                (make-error "unexpected trailing characters after JSON value" src final-p size))
+              (Result:Ok val))))
+        ((ValueResult:ValErr err ep) (Result:Err (make-error err src ep size|)
+
+(fn parse ((src &String)) -> (Result JsonValue ParseError)
+  (let limits (default-limits))
+  (parse-with-limits src &limits))

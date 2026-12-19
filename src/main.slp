@@ -9,11 +9,13 @@
 (take std:builder new write-str write-byte write-i64 build)
 (take std:time monotonic)
 
-(take lib JsonValue ParseError BuildError SerializeError json-bool json-int json-float
-  json-string json-array json-object is-null is-int is-float is-number is-string
-  is-object as-bool as-int as-float as-string as-array as-object object-get array-get
-  array-len object-len json-equals parse stringify stringify-pretty stringify-checked
-  stringify-pretty-checked object-new object-insert array-new array-push)
+(take lib JsonValue ParseError BuildError SerializeError Limits json-bool json-int
+  json-float json-string json-array json-object is-null is-int is-float is-number
+  is-string is-object as-bool as-int as-float as-string as-array as-object object-get
+  array-get array-len object-len json-equals parse parse-with-limits default-limits
+  limits-new limits-max-bytes limits-max-depth stringify stringify-pretty
+  stringify-checked stringify-pretty-checked stringify-checked-with-limits
+  stringify-pretty-checked-with-limits object-new object-insert array-new array-push)
 
 (const bench-iterations 2000)
 
@@ -201,7 +203,7 @@
         ((SerializeError:NonFiniteNumber) true)
         (_ false|)
 
-; --- Number normalization test helpers ---
+; --- Limit and number normalization test helpers ---
 
 (fn repeat-byte ((count i64) (byte i64)) -> String
   (let mut output (new))
@@ -239,6 +241,69 @@
   (match (parse source)
     ((Result:Ok value) (as-float &value))
     ((Result:Err _) (Option:None|)
+
+(fn parses-with-limits ((source &String) (limits &Limits)) -> bool
+  (match (parse-with-limits source limits)
+    ((Result:Ok _) true)
+    ((Result:Err _) false)))
+
+(fn parse-error-is ((source &String) (limits &Limits) (expected &String)) -> bool
+  (match (parse-with-limits source limits)
+    ((Result:Ok _) false)
+    ((Result:Err error)
+      (match error
+        ((ParseError :message message :offset _ :line _ :column _)
+          (equal-text &message expected|)
+
+(fn nested-arrays ((depth i64)) -> String
+  (let mut output (new))
+  (let mut index 0)
+  (while (< index depth)
+    (write-byte &mut output (as u8 91))
+    (set index (+ index 1)))
+  (set index 0)
+  (while (< index depth)
+    (write-byte &mut output (as u8 93))
+    (set index (+ index 1)))
+  (build output))
+
+(fn nested-objects ((depth i64)) -> String
+  (let mut output (new))
+  (let mut index 0)
+  (while (< index depth)
+    (write-str &mut output &"{\"a\":")
+    (set index (+ index 1)))
+  (write-str &mut output &"null")
+  (set index 0)
+  (while (< index depth)
+    (write-byte &mut output (as u8 125))
+    (set index (+ index 1)))
+  (build output))
+
+(fn nested-array-value ((depth i64)) -> JsonValue
+  (if (<= depth 0)
+    (json-int 1)
+    (let mut array (array-new))
+    (let child (nested-array-value (- depth 1)))
+    (array-push &mut array child)
+    (json-array array)))
+
+(fn nested-object-value ((depth i64)) -> JsonValue
+  (if (<= depth 0)
+    (json-int 1)
+    (let mut object (object-new))
+    (let child (nested-object-value (- depth 1)))
+    (match (object-insert &mut object "a" child)
+      ((Result:Err _) (json-int 0))
+      ((Result:Ok _) (json-object object|)
+
+(fn rejected-by-depth ((result (Result String SerializeError))) -> bool
+  (match result
+    ((Result:Ok _) false)
+    ((Result:Err error)
+      (match error
+        ((SerializeError:DepthLimitExceeded) true)
+        (_ false|)
 
 ; --- RFC 8259 and API tests ---
 
@@ -629,6 +694,123 @@
   (let small "-1.25E+2")
   (let tiny "2.5e-3")
   (and (parses-to-float &small -125.0) (parses-to-float &tiny 0.0025)))
+
+; --- J02: input size and nesting depth limits tests ---
+
+(test "limits constructors and accessors expose bounds"
+  (let defaults (default-limits))
+  (let custom (limits-new 10 4))
+  (and (= (limits-max-bytes &defaults) 16777216)
+    (and (= (limits-max-depth &defaults) 128)
+         (and (= (limits-max-bytes &custom) 10) (= (limits-max-depth &custom) 4|)
+
+(test "parse-with-limits enforces max-bytes exactly"
+  (let source "1234")
+  (let exact (limits-new 4 10))
+  (let too-small (limits-new 3 10))
+  (let invalid-source "zzzz")
+  (and (parses-with-limits &source &exact)
+    (and (not (parses-with-limits &source &too-small))
+      (parse-error-is &source &too-small &"input exceeds maximum byte limit")
+      (parse-error-is &invalid-source &too-small &"input exceeds maximum byte limit"|)
+
+(test "parse-with-limits enforces array depth exactly"
+  (let depth-three (nested-arrays 3))
+  (let depth-four (nested-arrays 4))
+  (let limit-three (limits-new 100 3))
+  (let limit-zero (limits-new 100 0))
+  (let limit-one (limits-new 100 1))
+  (let scalar "42")
+  (let empty-array "[]")
+  (let nested-one "[1]")
+  (let nested-two "[[]]")
+  (and (parses-with-limits &depth-three &limit-three)
+    (and (not (parses-with-limits &depth-four &limit-three))
+      (and (parse-error-is &depth-four &limit-three &"maximum nesting depth exceeded")
+        (and (parses-with-limits &scalar &limit-zero)
+          (and (not (parses-with-limits &empty-array &limit-zero))
+            (and (parses-with-limits &nested-one &limit-one)
+                 (not (parses-with-limits &nested-two &limit-one|)
+
+(test "parse-with-limits enforces object depth exactly"
+  (let depth-three (nested-objects 3))
+  (let depth-four (nested-objects 4))
+  (let limit-three (limits-new 100 3))
+  (let limit-two (limits-new 100 2))
+  (let mixed "{\"a\":[]}")
+  (let mixed-deep "[{\"a\":[]}]")
+  (and (parses-with-limits &depth-three &limit-three)
+    (and (not (parses-with-limits &depth-four &limit-three))
+      (and (parse-error-is &depth-four &limit-three &"maximum nesting depth exceeded")
+        (and (parses-with-limits &mixed &limit-two)
+          (and (not (parses-with-limits &mixed-deep &limit-two))
+               (parses-with-limits &mixed-deep &limit-three|)
+
+(test "default parse limits reject deep input without crashing"
+  (let allowed (nested-arrays 128))
+  (let rejected (nested-arrays 129))
+  (let deep (nested-arrays 300))
+  (and (parses-with-limits &allowed &(default-limits))
+       (and (fails-to-parse &rejected) (fails-to-parse &deep|)
+
+(test "checked compact serializer enforces depth limits exactly"
+  (let array-value (nested-array-value 3))
+  (let object-value (nested-object-value 3))
+  (let limit-three (limits-new 100 3))
+  (let limit-two (limits-new 100 2))
+  (let scalar (json-int 1))
+  (let limit-zero (limits-new 100 0))
+  (and
+    (match (stringify-checked-with-limits &array-value &limit-three)
+      ((Result:Ok _) true)
+      ((Result:Err _) false))
+    (and (rejected-by-depth (stringify-checked-with-limits &array-value &limit-two))
+      (and
+        (match (stringify-checked-with-limits &object-value &limit-three)
+          ((Result:Ok _) true)
+          ((Result:Err _) false))
+        (and
+          (rejected-by-depth (stringify-checked-with-limits &object-value &limit-two))
+          (and
+            (match (stringify-checked-with-limits &scalar &limit-zero)
+              ((Result:Ok _) true)
+              ((Result:Err _) false))
+            (rejected-by-depth
+              (stringify-checked-with-limits &(json-array (array-new))
+                                             &limit-zero|)
+
+(test "checked pretty serializer enforces depth limits exactly"
+  (let array-value (nested-array-value 3))
+  (let object-value (nested-object-value 3))
+  (let limit-three (limits-new 100 3))
+  (let limit-two (limits-new 100 2))
+  (and
+    (match (stringify-pretty-checked-with-limits &array-value 2 &limit-three)
+      ((Result:Ok _) true)
+      ((Result:Err _) false))
+    (and
+      (rejected-by-depth
+        (stringify-pretty-checked-with-limits &array-value 2 &limit-two))
+      (and
+        (match (stringify-pretty-checked-with-limits &object-value 2 &limit-three)
+          ((Result:Ok _) true)
+          ((Result:Err _) false))
+        (rejected-by-depth
+          (stringify-pretty-checked-with-limits &object-value 2 &limit-two|)
+
+(test "default checked serializers enforce the default depth limit"
+  (let allowed (nested-array-value 128))
+  (let rejected (nested-array-value 129))
+  (and
+    (match (stringify-checked &allowed)
+      ((Result:Ok _) true)
+      ((Result:Err _) false))
+    (and (rejected-by-depth (stringify-checked &rejected))
+      (and
+        (match (stringify-pretty-checked &allowed 1)
+          ((Result:Ok _) true)
+          ((Result:Err _) false))
+        (rejected-by-depth (stringify-pretty-checked &rejected 1|)
 
 ; Raw bits distinguish signed zero and adjacent f64 values at rounding ties.
 (extern "sl_rt_f64_bits" (float-bits (value f64)) -> i64)

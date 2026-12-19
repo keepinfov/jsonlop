@@ -4,10 +4,11 @@
 (take std:prelude Option)
 (take std:string equals)
 
-(export JsonValue JsonMember JsonArray JsonObject ParseError json-null json-bool
+(export JsonValue JsonMember JsonArray JsonObject ParseError Limits json-null json-bool
   json-int json-float json-string json-array json-object json-member is-null is-bool
   is-int is-float is-number is-string is-array is-object as-bool as-int as-float
-  as-string as-array as-object object-get array-get array-len object-len json-equals)
+  as-string as-array as-object object-get array-get array-len object-len json-equals
+  default-limits limits-new limits-max-bytes limits-max-depth)
 
 ;; One member in a JSON object. Parsed objects may hold repeated keys because
 ;; RFC 8259 accepts them syntactically.
@@ -32,6 +33,29 @@
 
 ;; Where parsing stopped and why, with a 1-based line and column.
 (struct ParseError ((message String) (offset i64) (line i64) (column i64)))
+
+;; Resource bounds for parsing and checked serialization. `max-bytes` caps the
+;; input length before parsing; `max-depth` caps how many arrays and objects may
+;; nest inside one another (a top-level container is depth 1).
+(struct Limits ((max-bytes i64) (max-depth i64)))
+
+; --- Limits ---
+
+;; Sixteen MiB of input and 128 levels of nested containers are enough for
+;; ordinary documents and small enough that hostile input is refused early.
+(fn default-limits () -> Limits
+  (Limits :max-bytes 16777216 :max-depth 128))
+
+(fn limits-new ((max-bytes i64) (max-depth i64)) -> Limits
+  (Limits :max-bytes max-bytes :max-depth max-depth))
+
+(fn limits-max-bytes ((limits &Limits)) -> i64
+  (match limits
+    ((Limits :max-bytes max-bytes :max-depth _) (clone max-bytes|)
+
+(fn limits-max-depth ((limits &Limits)) -> i64
+  (match limits
+    ((Limits :max-bytes _ :max-depth max-depth) (clone max-depth|)
 
 ; --- Constructors ---
 
